@@ -377,21 +377,38 @@ jobs:
             - |
               set -x
               echo "=== LCOJ: bat dau guest-install.sh ==="
-              /root/guest-install.sh > /var/log/lcoj-guest-install.log 2>&1
+              # Stream TRUC TIEP ra console serial (ttyS0) va VAN luu file.
+              #
+              # Truoc day: > /var/log/... 2>&1  -> khi script chet, KHONG co
+              # dong nao ra serial console, chi thay "RC=1" sau 22ms va phai
+              # doan xem hong o dau.
+              #
+              # 'tee' ghi dong thoi ra ca hai noi. stdout cua runcmd da duoc
+              # cloud-init noi vao console, nen moi dong cua guest-install.sh
+              # se hien ngay trong log GitHub Actions.
+              set -o pipefail
+              /root/guest-install.sh 2>&1 \
+                | tee -a /var/log/lcoj-guest-install.log
               RC=$?
               echo "=== LCOJ: guest-install.sh ket thuc, RC=$RC ==="
               cp /var/log/lcoj-guest-install.log /root/lcoj-guest-install.log || true
               sync
               if [ "$RC" -ne 0 ]; then
                 echo "LCOJ-BUILD-FAILED rc=$RC"
+                echo "--- 60 dong cuoi cua log ---"
+                tail -60 /var/log/lcoj-guest-install.log || true
                 sleep 10
-                poweroff -f
+                # 'poweroff' KHONG co -f: cho systemd unmount /dev/vda sach se
+                # truoc khi tat. 'poweroff -f' cat dien ngay -> kernel bao
+                #     I/O error, dev vda, sector ...
+                # va filesystem co the khong duoc flush het.
+                poweroff
                 exit 1
               fi
               echo "LCOJ-BUILD-OK"
               sync
               sleep 2
-              poweroff -f
+              poweroff
           # Tat cloud-init sau lan chay nay de cac lan boot sau nhanh
           always: false
           CLOUDINIT_END
