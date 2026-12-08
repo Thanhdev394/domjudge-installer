@@ -138,6 +138,23 @@ echo "[guest-install] COMPOSER_HOME=${COMPOSER_HOME} (ALLOW_SUPERUSER=1)"
 DOMJUDGE_VERSION="${DOMJUDGE_VERSION:-9.0.2}"
 DJ_VERSION_ETC="/etc/domjudge"
 WEBAPP_DIR="/usr/share/domjudge/webapp"
+
+# Mat khau cho tai khoan QUAN TRI MariaDB (root@localhost).
+#
+# Vi sao can: lan chay truoc chet voi ERROR 1698 (28000) ngay sau dong
+# "Database credentials read from ...", tai lenh `mysql` CLI ben trong
+# create_db_users cua dj_setup_database. Mac dinh Debian 12 tao
+# root@localhost chi voi plugin unix_socket; 1698 la loi cua plugin do khi
+# khong xac dinh duoc OS user qua socket.
+#
+# Chua xac dinh duoc chinh xac vi sao duong socket bi tu choi trong ngu canh
+# do, nen thay vi sua theo phong doan, buoc 3.1 them mot phuong thuc xac thuc
+# THU HAI ben canh unix_socket - xem giai thich chi tiet o do.
+#
+# Danh doi da biet: mat khau nay nam trong guest-install.sh va trong log
+# cua CI. VM la moi truong phong thi cuc bo, khong expose ra Internet, nen
+# day la danh doi chap nhan duoc. Ghi de duoc bang bien moi truong.
+DB_ROOT_PASSWORD="${DB_ROOT_PASSWORD:-lcojRootPw2024}"
 SRC_DIR="/root/domjudge-src"
 TARBALL="/root/domjudge.tar.gz"
 
@@ -368,6 +385,101 @@ if [ "$MARIADB_READY" -ne 1 ]; then
     exit 1
 fi
 mariadb -uroot -e "SELECT VERSION();"
+
+# -----------------------------------------------------------------------------
+# 3.1 Dat mat khau cho root@localhost, GIU unix_socket lam phuong thuc song song
+#
+# Trieu chung gap o lan chay truoc:
+#     Database credentials read from '/etc/domjudge/dbpasswords.secret'.
+#     ERROR 1698 (28000): Access denied for user 'root'@'localhost'
+#
+# Truy nguon (sql/dj_setup_database.in): lenh `install` chay
+#     read_dbpasswords            <- in ra dong "Database credentials read ..."
+#     create_db_users             <- (echo CREATE DATABASE...; echo CREATE USER...;
+#                                    echo GRANT...; echo FLUSH...) | mysql
+#     symfony_console doctrine:migrations:migrate
+# Nhu vay lenh dau tien cham DB la `mysql` CLI, KHONG phai bin/console.
+#
+# Chinh xac vi sao `mysql` CLI bi tu choi thi CHUA xac dinh duoc (tai lieu
+# MySQL noi ro: voi -h localhost tren Unix, -P bi bo qua va client dung
+# socket, dung nhu mong doi). Vi khong xac dinh duoc co che, ta khong sua
+# theo phong doan nua, ma LAM CHO MOI DUONG KET NOI DEU XAC THUC DUOC:
+#
+#   ALTER USER 'root'@'localhost'
+#       IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD(...)
+#
+# => socket khong mat khau (nhu cu) VAN chay, dong thoi -u root -p<pass>
+#    chay duoc tu socket LAN TCP. Khong con duong nao bi 1698.
+# => Khong pha vo mariadb / mariadb-admin / mariadb-install-db cua he dieu
+#    hanh, vi unix_socket van la phuong thuc dau tien.
+#
+# Thu tu plugin quan trong: unix_socket dung truoc => khi chay bang OS root
+# qua socket, MariaDB thu unix_socket truoc va thanh cong ngay.
+#
+# CANH BAO ve quoting: mat khau duoc nhung vao cau lenh SQL trong heredoc
+# 'EOF' (single-quoted => shell KHONG noi suy). Nhung dau nhay don trong
+# mat khau se lam hong cau lenh SQL, nen phai escape truoc (db_sql_quote).
+# -----------------------------------------------------------------------------
+step "3.1 MariaDB: dat mat khau root@localhost + giu unix_socket"
+
+db_sql_quote() {
+    # Escape cho chuoi SQL single-quoted: ' -> '' va \ -> \\
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/''/g"
+}
+
+DB_ROOT_PASSWORD_SQL=$(db_sql_quote "$DB_ROOT_PASSWORD")
+
+echo "Dat mat khau root@localhost (unix_socket OR mysql_native_password)..."
+# Dung printf voi format co dinh + mat khau la THAM SO.
+# Khong dung heredoc khong quote: shell se thuc thi $(...) va `...` nam
+# trong mat khau truoc khi MariaDB nhin thay. Co quote thi khong noi suy
+# duoc bien. printf '%s' thi khong dien giai noi dung tham so -> an toan.
+if ! printf "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('%s');\nFLUSH PRIVILEGES;\n" \
+        "$DB_ROOT_PASSWORD_SQL" | mariadb -uroot
+then
+    echo "LOI: khong dat duoc mat khau cho root@localhost." >&2
+    exit 1
+fi
+
+# Xac minh CA HAI duong deu hoat dong. Neu mot trong hai hong thi dung ngay,
+# vi moi buoc sau (dj_setup_database, webapp, API) deu phu thuoc vao chung.
+echo -n "  [1/2] socket, khong mat khau (OS root): "
+if mariadb -uroot -e "SELECT 1;" >/dev/null 2>&1; then
+    echo "OK"
+else
+    echo "THAT BAI" >&2
+    echo "LOI: unix_socket khong con hoat dong sau ALTER USER." >&2
+    exit 1
+fi
+
+echo -n "  [2/2] co mat khau (duong bat ky): "
+if mariadb -uroot -p"$DB_ROOT_PASSWORD" -e "SELECT 1;" >/dev/null 2>&1; then
+    echo "OK"
+else
+    echo "THAT BAI" >&2
+    echo "LOI: xac thuc bang mat khau khong hoat dong." >&2
+    exit 1
+fi
+
+# Plugin thuc te dang bat cho root@localhost - de doc log la biet ngay.
+# Luu y: tu MariaDB 10.4, mysql.user la VIEW va cot `plugin` chi bao MOT
+# phuong thuc; phuong thuc day du nam trong global_priv (JSON). Ta in ca hai
+# de khong bi view danh lua.
+echo "  root@localhost (view mysql.user):"
+mariadb -uroot -e \
+    "SELECT user, host, plugin FROM mysql.user WHERE user='root';" 2>&1 \
+    | sed 's/^/    /' || true
+echo "  root@localhost (global_priv - nguon that):"
+# Dung JSON_QUERY/JSON_VALUE (co tu MariaDB 10.2) thay cho JSON_DETAILED
+# (10.4.5+): cung cho thay ca auth_or, ma khong phu thuoc phien ban.
+mariadb -uroot -e \
+    "SELECT CONCAT(User,'@',Host) AS account,
+            JSON_VALUE(Priv,'\$.plugin') AS plugin_dau,
+            JSON_QUERY(Priv,'\$.auth_or') AS auth_or
+       FROM mysql.global_priv
+      WHERE User='root' AND Host='localhost';" 2>&1 \
+    | sed 's/^/    /' || true
+
 
 # -----------------------------------------------------------------------------
 step "4. Build DOMjudge ${DOMJUDGE_VERSION} tu source"
@@ -782,20 +894,75 @@ done
 #   "treo hon 1 gio" da gap o dj_make_chroot.
 #
 #   MariaDB tren Debian 12 mac dinh dung unix_socket auth cho root: chay
-#   bang root OS thi khong can mat khau. Vi vay CHI can '-u root', KHONG
-#   '-p', KHONG '-r'. Neu noi dung that su can mat khau thi truyen
-#   -p<matkhau> (co tham so), hoac dat trong ~/.my.cnf.
-echo "Chay dj_setup_database -u root install (unix_socket auth, khong prompt)..."
-# -u root: MariaDB local root dung unix_socket auth -> khong can mat khau.
-# </dev/null: neu vi bat ky ly do nao no van hoi, read nhan EOF va thoat
-# thay vi treo. timeout: chan tren cung, phong khi no doi thu khac.
-if ! timeout -k 30s 10m dj_setup_database -u root install \
+#   bang root OS thi khong can mat khau. Vi vay KHONG duoc dung '-r'.
+#
+#   Nhung o Day ta VAN truyen '-p' vi buoc 3.1 da dat mat khau cho
+#   root@localhost (song song voi unix_socket). '-p' co tham so, khac '-r'.
+echo "Chay dj_setup_database -u root -p<mat khau> install..."
+# -u root    : chay truc tiep duoi quyen OS root (khong qua user domjudge).
+# -p<pass>   : mat khau da dat o buoc 3.1. Co tham so, KHONG phai '-r'.
+# -s KHONG dung: '-s' chi bo '-P' khoi lenh mysql; theo tai lieu MySQL,
+#              voi -h localhost tren Unix thi -P da bi bo qua tu dau, nen
+#              '-s' khong thay doi hanh vi gi. Bo cho khoi gay hieu nham.
+# </dev/null  : neu vi bat ky ly do nao no van hoi, read nhan EOF va thoat
+#              thay vi treo. timeout: chan tren cung, phong khi no doi thu khac.
+if ! timeout -k 30s 10m dj_setup_database -u root -p"$DB_ROOT_PASSWORD" install \
         </dev/null >/tmp/lcoj-setupdb.log 2>&1; then
     echo "LOI: 'dj_setup_database install' that bai. 80 dong cuoi:" >&2
     tail -80 /tmp/lcoj-setupdb.log >&2
     exit 1
 fi
 tail -20 /tmp/lcoj-setupdb.log
+
+# 5.3 Chung minh database da duoc tao that su, khong chi "lenh khong loi".
+# Khong chi tin vao ma thoat cua dj_setup_database: kiem tra bang cach
+# dem bang trong schema va doc schema version ma DOMjudge ghi lai.
+DBPASS_FILE="${DJ_VERSION_ETC}/dbpasswords.secret"
+if [ -f "$DBPASS_FILE" ]; then
+    DB_NAME=$(awk -F: '!/^#/ && NF>=6 {print $3; exit}' "$DBPASS_FILE")
+    DB_USER=$(awk -F: '!/^#/ && NF>=6 {print $4; exit}' "$DBPASS_FILE")
+    DB_HOST=$(awk -F: '!/^#/ && NF>=6 {print $2; exit}' "$DBPASS_FILE")
+    DB_PORT=$(awk -F: '!/^#/ && NF>=6 {print $6; exit}' "$DBPASS_FILE")
+    echo "--- Kiem tra database vua tao ---"
+    echo "  db=${DB_NAME} user=${DB_USER} host=${DB_HOST} port=${DB_PORT}"
+    TABLE_COUNT=$(mariadb -uroot -p"$DB_ROOT_PASSWORD" -N -e \
+        "SELECT COUNT(*) FROM information_schema.tables
+          WHERE table_schema='${DB_NAME}';" 2>/dev/null || echo "0")
+    echo "  so bang trong schema '${DB_NAME}': ${TABLE_COUNT}"
+    if [ "${TABLE_COUNT:-0}" -lt 1 ] 2>/dev/null; then
+        echo "LOI: schema '${DB_NAME}' khong co bang nao -> dj_setup_database" >&2
+        echo "     khong thuc su tao duoc database." >&2
+        exit 1
+    fi
+    # Bang quan trong nhat cua DOMjudge - co no moi chac chan schema da nap.
+    #
+    # KHONG dung `... | grep -q 1`: voi `set -o pipefail`, grep -q thoat ngay
+    # khi thay dong dau => mariadb bi SIGPIPE 141 => ca pipeline tra ve 141
+    # => nhanh if di vao else DU grep da tim thay. Luon lay `grep -c` hoac
+    # so sanh chuoi truc tiep.
+    HAS_CONFIG=$(mariadb -uroot -p"$DB_ROOT_PASSWORD" -N -e \
+        "SELECT COUNT(*) FROM information_schema.tables
+          WHERE table_schema='${DB_NAME}' AND table_name='configuration';" \
+        2>/dev/null || echo "0")
+    if [ "${HAS_CONFIG:-0}" -ge 1 ] 2>/dev/null; then
+        echo "  bang 'configuration': CO  -> schema DOMjudge da nap day du"
+    else
+        echo "LOI: khong thay bang 'configuration' trong schema '${DB_NAME}'." >&2
+        exit 1
+    fi
+    # DB user ma webapp dung phai ton tai (khong chi la "lenh khong loi").
+    echo -n "  user '${DB_USER}'@'localhost' ton tai: "
+    HAS_DBUSER=$(mariadb -uroot -p"$DB_ROOT_PASSWORD" -N -e \
+        "SELECT COUNT(*) FROM mysql.user
+          WHERE user='${DB_USER}' AND host='localhost';" 2>/dev/null || echo "0")
+    if [ "${HAS_DBUSER:-0}" -ge 1 ] 2>/dev/null; then
+        echo "CO"
+    else
+        echo "KHONG" >&2
+        echo "LOI: dj_setup_database chua tao user '${DB_USER}'@'localhost'." >&2
+        exit 1
+    fi
+fi
 
 # -----------------------------------------------------------------------------
 step "6. Nginx + PHP-FPM: phuc vu DOMjudge tai goc http://<IP>/"
