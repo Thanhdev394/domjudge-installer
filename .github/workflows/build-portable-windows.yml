@@ -103,6 +103,19 @@ jobs:
           # python3-yaml cung cap PyYAML cho /usr/bin/python3.
           # LUU Y: goi venv tao o buoc sau KHONG ke thua site-packages nay.
 
+          # /dev/kvm CO san tren runner nhung quyen la 0660 root:kvm, va user
+          # 'runner' khong thuoc group 'kvm'. Khi do QEMU bao
+          #     Could not access KVM kernel module: Permission denied
+          # va libguestfs roi ve TCG (gia lap phan mem) - cham gap nhieu lan.
+          # chmod 0666 de user hien tai mo duoc /dev/kvm.
+          if [ -e /dev/kvm ]; then
+            echo "Truoc: $(ls -l /dev/kvm)"
+            sudo chmod 666 /dev/kvm || true
+            echo "Sau  : $(ls -l /dev/kvm)"
+          else
+            echo "Khong co /dev/kvm tren runner nay (van chay duoc, chi cham hon)."
+          fi
+
       # tree-sitter-powershell: kiem tra cu phap .ps1 ngay tren Linux
       - name: Cai tree-sitter-powershell
         run: |
