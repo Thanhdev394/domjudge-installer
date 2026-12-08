@@ -463,13 +463,43 @@ jobs:
 
           cp staging/base-domjudge.qcow2 staging/lcoj-domjudge.qcow2
 
+          # Xoa base image khoi staging NGAY sau khi copy.
+          #
+          # Ly do: buoc "Tao LCOJ-Portable-Windows.zip" chay
+          #     ( cd staging && zip -r -q -X ../LCOJ-Portable-Windows.zip . )
+          # tuc la zip TOAN BO staging/. Neu de nguyen base-domjudge.qcow2
+          # (~783 MB) thi goi cuoi chua CA HAI file qcow2 -> ~1.5 GB thay vi
+          # ~950 MB, sat nguong 2 GB cua GitHub Release asset.
+          #
+          # PYCHECK o buoc dong goi KHONG phat hien duoc file nay (no chi kiem
+          # tra su co mat cua file bat buoc, khong kiem tra file la), nen phai
+          # chan ngay tai day.
+          rm -f staging/base-domjudge.qcow2
+          if [ -e staging/base-domjudge.qcow2 ]; then
+            echo "LOI: khong xoa duoc staging/base-domjudge.qcow2" >&2
+            exit 1
+          fi
+          echo "[PASS] staging/ khong con base image goc"
+          ls -lh staging/
+
           unset LIBGUESTFS_DEBUG LIBGUESTFS_TRACE
           # --memsize: console DOMjudge + MariaDB can RAM trong chroot.
           #
-          # 'virt-copy-in DIR dest' chep NOI DUNG cua DIR vao dest, KHONG tao
-          # dest/<ten-dir>. Nen chep vao /root/ roi dat ten lai trong guest,
-          # tranh viec noi dung bi rai thang vao /root/.
-          virt-customize \
+          # --copy-in lcoj-payload:/root/ => tao ra /root/lcoj-payload/.
+          # Da doc source libguestfs (lib/copy-in-out.c, guestfs_impl_copy_in):
+          # no chay `tar -C <dirname> -cf - <basename>` roi tar_in vao dest,
+          # tuc la GIU nguyen ten thu muc goc. (Comment cu ghi "chep NOI DUNG"
+          # la SAI, doi lai cho dung de lan sau khong sua nham.)
+          #
+          # Boc `timeout -k 30s 25m`: neu virt-customize treo (appliance ket,
+          # mariadbd khong tra loi, supermin dung giua chung) thi job chet sau
+          # 25 phut thay vi treo toi timeout-minutes: 300 cua ca job.
+          # -k 30s: sau khi hết 25m, cho them 30s roi SIGKILL.
+          # Luu y ve `set -e`: dat `rc=0` TRUOC, roi dung `cmd || rc=$?`.
+          # Khong duoc viet `if ! cmd; then rc=0; else rc=$?; fi` vi trong
+          # nhanh else thi $? la trang thai cua `!` (luon 0), khong phai cua cmd.
+          rc=0
+          timeout -k 30s 25m virt-customize \
             -a staging/lcoj-domjudge.qcow2 \
             --memsize 3072 \
             --copy-in lcoj-payload:/root/ \
@@ -480,7 +510,20 @@ jobs:
             --run-command "/root/lcoj/lcoj-customize.sh" \
             --run-command "rm -rf /root/lcoj" \
             --truncate /etc/machine-id \
-            --no-logfile
+            --no-logfile || rc=$?
+
+          # rc=124 => timeout da giet tien trinh. Cac ma khac => virt-customize
+          # hoac script trong guest that bai (da in thong bao ra stderr o tren).
+          if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+            echo "LOI: virt-customize vuot qua 25 phut (rc=$rc) - bi timeout giet." >&2
+            echo "     Nhieu kha nang appliance libguestfs hoac mariadbd trong" >&2
+            echo "     guest bi treo. Xem log ngay phia tren." >&2
+            exit 1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            echo "LOI: virt-customize that bai (rc=$rc). Xem log phia tren." >&2
+            exit 1
+          fi
 
           echo "virt-customize xong."
           qemu-img info staging/lcoj-domjudge.qcow2
@@ -569,6 +612,16 @@ jobs:
           # 1. Khong duoc co tien to staging/
           if any(n.startswith("staging/") for n in names):
               problems.append("zip chua tien to 'staging/' (giai nen se bi long)")
+
+          # 1b. Base image goc PHAI bi xoa truoc khi zip (xem buoc Bom LCOJ).
+          #     Neu con, goi cuoi phinh gap doi va sat nguong 2 GB cua GitHub.
+          if "base-domjudge.qcow2" in names:
+              problems.append("zip con base-domjudge.qcow2 (goi phinh gap doi)")
+
+          # 1c. Chi duoc co DUNG MOT file .qcow2 trong goi.
+          qcow2s = sorted(n for n in names if n.lower().endswith(".qcow2"))
+          if len(qcow2s) > 1:
+              problems.append("zip co nhieu file .qcow2: " + ", ".join(qcow2s))
 
           # 2. Cac file bat buoc phai o GOC
           required_top = [
