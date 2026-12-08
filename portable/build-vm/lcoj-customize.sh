@@ -3,7 +3,7 @@
 #  LCOJ - ca nhan hoa base image thanh image phong thi
 # =============================================================================
 #  Chay tren BASE IMAGE (base-domjudge.qcow2) bang virt-customize.
-#  Base image da co DOMjudge + MariaDB + Apache + judgehost.
+#  Base image da co DOMjudge + MariaDB + nginx/php-fpm + judgehost.
 #
 #  Script nay CHI lam phan nhe:
 #      1. Nhung giao dien custom-ui/ cua repo
@@ -238,7 +238,7 @@ Tai khoan quan tri : ${ADMIN_USER} / ${ADMIN_PASS}
 Duong dan web      : http://localhost/  (tu may that: http://localhost:8080/)
 Client hoc sinh    : http://<IP_MAY_THAY>:8080/client/LCOJ-Client.zip
 Nhat ky judgehost  : /var/log/domjudge/judgehost/
-Kiem tra dich vu   : systemctl status apache2 mariadb domjudge-judgehost.target
+Kiem tra dich vu  : systemctl status nginx php8.2-fpm mariadb domjudge-judgehost.target
 EOF
 chmod 600 /root/LCOJ-THONG-TIN.txt
 
