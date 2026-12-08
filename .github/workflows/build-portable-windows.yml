@@ -3,15 +3,20 @@
 # =============================================================================
 #  Kich hoat: thu cong (Actions > build portable windows > Run workflow)
 #
-#  MOT job duy nhat tren ubuntu-latest: khong can Windows runner, khong can
-#  bien dich bat cu thu gi (Zero-Compile).
+#  KIEN TRUC 2 TANG (tu PR #15):
+#     1. build-base-domjudge.yml -> base-domjudge.qcow2 (build MOT LAN)
+#     2. workflow nay           -> tai base image + them LCOJ + dong goi
+#
+#  Truoc day workflow nay compile DOMjudge tu source moi lan trong
+#  virt-customize (chroot, khong systemd) -> 40-70 phut va hay hong.
+#  Bay gio chi tai base image da cai san (~15-25 phut tong cong).
 #
 #  Cac buoc:
 #    1. Kiem tra cu phap: PowerShell (tree-sitter + PSScriptAnalyzer), Batch,
 #       Bash (shellcheck), YAML/XML/plist.
 #    2. Tai QEMU portable cho Windows x64.
-#    3. Build may ao Debian 12 + DOMjudge + custom-ui + exam-client
-#       bang libguestfs (user-mode, khong can quyen root dac biet).
+#    3. Tai base-domjudge.qcow2 tu release, roi bom LCOJ customizations
+#       bang virt-customize (nhanh - base da cai DOMjudge san).
 #    4. Dong goi LCOJ-Portable-Windows.zip.
 #    5. Upload artifact (va tao GitHub Release neu chon).
 # =============================================================================
@@ -29,6 +34,11 @@ on:
         description: 'Kich thuoc dia may ao (toi thieu 16G; 20G du cho ~500 bai thi)'
         required: true
         default: '20G'
+        type: string
+      base_release_tag:
+        description: 'Tag release chua base-domjudge.qcow2'
+        required: true
+        default: 'base-domjudge-v1'
         type: string
       create_release:
         description: 'Tao GitHub Release voi ket qua? (yes/no)'
@@ -54,6 +64,7 @@ permissions:
 
 env:
   DOMJUDGE_VERSION: ${{ inputs.domjudge_version }}
+  BASE_RELEASE_TAG: ${{ inputs.base_release_tag }}
   DISK_SIZE: ${{ inputs.disk_size }}
   QEMU_PORTABLE_TAG: qemu-v11.1.4
   QEMU_ZIP: qemu-portable-win-x64-UCRT64-11.1.4.zip
@@ -208,8 +219,11 @@ jobs:
       - name: Kiem tra thu tu tham so libguestfs
         run: |
           set -euo pipefail
+          # build-domjudge-vm.sh da bi thay the boi kien truc 2 tang (base
+          # image + virt-customize nhe). Kiem tra moi script con lai.
           /usr/bin/python3 tools/check-libguestfs-args.py \
-            portable/build-vm/build-domjudge-vm.sh
+            portable/build-vm/guest-install.sh \
+            portable/build-vm/lcoj-customize.sh
 
       - name: Kiem tra bash -n
         run: |
@@ -329,8 +343,8 @@ jobs:
           done
           echo "[PASS] kernel host doc duoc boi user $(id -un)"
 
-      # Chay TRUOC khi build that: neu libguestfs khong dung duoc appliance thi
-      # fail ngay trong ~2 phut, khong phai sau 1 gio build.
+      # Chay TRUOC khi tai base image: neu libguestfs khong dung duoc
+      # appliance thi fail ngay, khong phai sau khi tai 1 GB image.
       - name: Kiem tra nhanh libguestfs (appliance)
         env:
           LIBGUESTFS_BACKEND: direct
@@ -338,20 +352,127 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x portable/build-vm/*.sh
-          ./portable/build-vm/build-domjudge-vm.sh --check
+          # guestfish --network: appliance can mang de supermin dung duoc.
+          guestfish --network -a /dev/null run : debug sh "
+            echo '--- libguestfs appliance OK ---'
+            uname -a
+            cat /etc/os-release | sed -n '1,2p'
+            getent hosts deb.debian.org || echo '(khong co DNS - canh bao)'
+          "
+          echo "[PASS] libguestfs appliance hoat dong"
 
-      - name: Build may ao DOMjudge
+      # ---------------------------------------------------------------------
+      #  4. TAI BASE IMAGE + BOM LCOJ CUSTOMIZATIONS
+      # ---------------------------------------------------------------------
+      - name: Tai base DOMjudge image tu release
         env:
-          LIBGUESTFS_BACKEND: direct
-          LIBGUESTFS_MEMSIZE: '3072'
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          chmod +x portable/build-vm/*.sh
+          echo "Tai base image tu release ${BASE_RELEASE_TAG}..."
+
+          if ! gh release view "$BASE_RELEASE_TAG" >/dev/null 2>&1; then
+            {
+              echo "LOI: khong thay release tag '${BASE_RELEASE_TAG}'."
+              echo ""
+              echo "Base image do build-base-domjudge.yml tao ra. Neu chua co:"
+              echo "  Actions > build base domjudge > Run workflow"
+              echo "  (mat ~25-40 phut voi KVM, chi can chay MOT LAN)"
+              echo ""
+              echo "Cac release hien co:"
+              gh release list --limit 20 2>&1 || true
+            } >&2
+            exit 1
+          fi
+
           mkdir -p staging
-          ./portable/build-vm/build-domjudge-vm.sh \
-            --out staging/lcoj-domjudge.qcow2 \
-            --exam-client exam-client \
-            --custom-ui custom-ui
+          gh release download "$BASE_RELEASE_TAG" \
+            --pattern 'base-domjudge.qcow2' \
+            --pattern 'base-domjudge.qcow2.sha256' \
+            --dir staging \
+            --clobber
+
+          ls -lh staging/
+
+          echo "Kiem tra checksum..."
+          ( cd staging && sha256sum -c base-domjudge.qcow2.sha256 )
+          echo "[PASS] base image toan ven"
+
+          qemu-img info staging/base-domjudge.qcow2
+
+      - name: Kiem tra base image co DOMjudge that khong
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -euo pipefail
+          # Fail som neu base image hong hoac sai loai, truoc khi ton thoi
+          # gian virt-customize + dong goi.
+          ok=1
+          for f in /usr/share/domjudge/webapp/bin/console \
+                   /etc/domjudge/dbpasswords.secret; do
+            dir="$(dirname "$f")"; base="$(basename "$f")"
+            if virt-ls -a staging/base-domjudge.qcow2 "$dir" 2>/dev/null | grep -qx "$base"; then
+              echo "  [OK]   $f"
+            else
+              echo "  [FAIL] thieu $f"
+              ok=0
+            fi
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "LOI: base image khong dung - chay lai build-base-domjudge.yml" >&2
+            exit 1
+          fi
+          echo "[PASS] base image co DOMjudge day du"
+
+      - name: Bom LCOJ customizations vao image
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -euo pipefail
+          chmod +x portable/build-vm/lcoj-customize.sh
+
+          # Payload lan nay RAT NHO: chi custom-ui + exam-client + script.
+          # Base image da co DOMjudge, MariaDB, Apache, judgehost, chroot.
+          mkdir -p lcoj-payload
+          cp -a custom-ui          lcoj-payload/custom-ui
+          cp -a exam-client        lcoj-payload/exam-client
+          cp -a portable/build-vm/lcoj-customize.sh lcoj-payload/
+          du -sh lcoj-payload
+
+          cp staging/base-domjudge.qcow2 staging/lcoj-domjudge.qcow2
+
+          unset LIBGUESTFS_DEBUG LIBGUESTFS_TRACE
+          # --memsize: console DOMjudge + MariaDB can RAM trong chroot.
+          #
+          # 'virt-copy-in DIR dest' chep NOI DUNG cua DIR vao dest, KHONG tao
+          # dest/<ten-dir>. Nen chep vao /root/ roi dat ten lai trong guest,
+          # tranh viec noi dung bi rai thang vao /root/.
+          virt-customize \
+            -a staging/lcoj-domjudge.qcow2 \
+            --memsize 3072 \
+            --copy-in lcoj-payload:/root/ \
+            --run-command "mkdir -p /root/lcoj" \
+            --run-command "cp -a /root/lcoj-payload/. /root/lcoj/" \
+            --run-command "rm -rf /root/lcoj-payload" \
+            --run-command "chmod +x /root/lcoj/lcoj-customize.sh" \
+            --run-command "/root/lcoj/lcoj-customize.sh" \
+            --run-command "rm -rf /root/lcoj" \
+            --truncate /etc/machine-id \
+            --no-logfile
+
+          echo "virt-customize xong."
+          qemu-img info staging/lcoj-domjudge.qcow2
+
+      - name: Nen lai image
+        run: |
+          set -euo pipefail
+          if command -v virt-sparsify >/dev/null 2>&1; then
+            virt-sparsify --compress staging/lcoj-domjudge.qcow2 staging/lcoj-final.qcow2
+            mv staging/lcoj-final.qcow2 staging/lcoj-domjudge.qcow2
+          else
+            echo "Khong co virt-sparsify - giu nguyen image."
+          fi
+          ls -lh staging/lcoj-domjudge.qcow2
 
       - name: Kiem tra image ket qua
         run: |
