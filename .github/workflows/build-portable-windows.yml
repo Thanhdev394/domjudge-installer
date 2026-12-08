@@ -93,7 +93,12 @@ jobs:
             zip unzip rsync \
             python3-yaml python3-venv xmlstarlet \
             shellcheck \
-            cabextract
+            cabextract \
+            isc-dhcp-client
+          # isc-dhcp-client: Ubuntu 24.04 tro di chi co dhcpcd-base, nhung
+          # danh sach goi cua supermin cho appliance libguestfs van ghi
+          # isc-dhcp-client. Thieu no thi /init cua appliance roi ve dhcpcd
+          # khong ton tai -> eth0 khong co dia chi -> apt khong co mang.
           # python3-yaml cung cap PyYAML cho /usr/bin/python3.
           # LUU Y: goi venv tao o buoc sau KHONG ke thua site-packages nay.
 
