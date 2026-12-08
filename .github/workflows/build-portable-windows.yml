@@ -63,7 +63,10 @@ jobs:
   build:
     name: Build LCOJ Portable Windows
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # TCG (khong KVM) rat cham: apt + debootstrap chroot + bundling co the
+    # vuot 90 phut. Day la gioi han cua RIENG job nay (toi da 360 tren
+    # GitHub-hosted runner), khong phai gioi han mac dinh cua ca workflow.
+    timeout-minutes: 300
 
     steps:
       # ---------------------------------------------------------------------
@@ -201,21 +204,62 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p staging/qemu
-          URL="https://github.com/jzombie/lab-qemu-portable/releases/download/${QEMU_PORTABLE_TAG}/${QEMU_ZIP}"
-          echo "Tai $URL"
-          curl -fSL --retry 3 --retry-delay 5 -o /tmp/qemu.zip "$URL"
-          curl -fSL --retry 3 --retry-delay 5 \
-            -o /tmp/qemu-SHA256SUMS.txt \
-            "https://github.com/jzombie/lab-qemu-portable/releases/download/${QEMU_PORTABLE_TAG}/SHA256SUMS.txt"
 
-          # Xac minh checksum neu co trong file
-          if grep -F "$QEMU_ZIP" /tmp/qemu-SHA256SUMS.txt > /tmp/expected.txt; then
-            ( cd /tmp && sha256sum -c /tmp/expected.txt )
+          URL="https://github.com/jzombie/lab-qemu-portable/releases/download/${QEMU_PORTABLE_TAG}/${QEMU_ZIP}"
+
+          # Luu file DUNG TEN that trong mot thu muc rieng. Truoc day ta luu la
+          # /tmp/qemu.zip trong khi SHA256SUMS.txt ghi ten goc, va
+          # `sha256sum -c` giai ten file theo CWD chu khong theo vi tri file
+          # sums -> "No such file or directory / FAILED open or read".
+          DL_DIR="$RUNNER_TEMP/qemu-dl"
+          rm -rf "$DL_DIR"
+          mkdir -p "$DL_DIR"
+
+          echo "Tai $URL"
+          curl -fSL --retry 3 --retry-delay 5 -o "$DL_DIR/$QEMU_ZIP" "$URL"
+
+          if [ ! -s "$DL_DIR/$QEMU_ZIP" ]; then
+            echo "[FAIL] File tai ve rong hoac khong ton tai: $DL_DIR/$QEMU_ZIP"
+            exit 1
+          fi
+          echo "Da tai xong:"
+          ls -l "$DL_DIR/$QEMU_ZIP"
+
+          # ---- Xac minh SHA-256 (khong phu thuoc ten file trong sums) --------
+          SUMS_URL="https://github.com/jzombie/lab-qemu-portable/releases/download/${QEMU_PORTABLE_TAG}/SHA256SUMS.txt"
+          ACTUAL="$(sha256sum "$DL_DIR/$QEMU_ZIP" | awk '{print $1}')"
+
+          if curl -fsSL --retry 3 --retry-delay 5 -o "$DL_DIR/SHA256SUMS.txt" "$SUMS_URL"; then
+            # Lay chuoi hash dau tien tren dong co ten file zip cua ta
+            # (ho tro ca dinh dang "<hash>  <ten>" va "<hash> *<ten>")
+            EXPECTED="$(awk -v f="$QEMU_ZIP" '
+                {
+                  name = $2
+                  sub(/^\*/, "", name)
+                  if (name == f) { print $1; exit }
+                }' "$DL_DIR/SHA256SUMS.txt")"
+
+            if [ -n "$EXPECTED" ]; then
+              echo "Expected SHA-256: $EXPECTED"
+              echo "Actual   SHA-256: $ACTUAL"
+              if [ "$EXPECTED" != "$ACTUAL" ]; then
+                echo "[FAIL] SHA-256 KHONG khop - file tai ve bi hong hoac bi thay doi"
+                exit 1
+              fi
+              echo "[PASS] SHA-256 khop"
+            else
+              echo "[CANH BAO] Khong tim thay '$QEMU_ZIP' trong SHA256SUMS.txt"
+              echo "           Noi dung file sums:"
+              sed -n '1,20p' "$DL_DIR/SHA256SUMS.txt"
+              echo "           Chi in hash thuc te de doi chieu thu cong: $ACTUAL"
+            fi
           else
-            echo "CANH BAO: khong thay $QEMU_ZIP trong SHA256SUMS.txt"
+            echo "[CANH BAO] Khong tai duoc SHA256SUMS.txt - bo qua buoc xac minh"
+            echo "           Hash thuc te: $ACTUAL"
           fi
 
-          unzip -q /tmp/qemu.zip -d /tmp/qemu-extract
+          rm -rf /tmp/qemu-extract
+          unzip -q "$DL_DIR/$QEMU_ZIP" -d /tmp/qemu-extract
           # Goi co the co 1 thu muc con hoac giai nen truc tiep
           if [ -f /tmp/qemu-extract/qemu-system-x86_64.exe ]; then
             cp -a /tmp/qemu-extract/. staging/qemu/
