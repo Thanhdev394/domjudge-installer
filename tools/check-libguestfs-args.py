@@ -85,7 +85,10 @@ def check_file(path):
 
 
 def main(argv):
-    targets = argv[1:] or ["portable/build-vm/build-domjudge-vm.sh"]
+    targets = argv[1:] or [
+        "portable/build-vm/guest-install.sh",
+        "portable/build-vm/lcoj-customize.sh",
+    ]
     total = 0
     for path in targets:
         print(f"== {path} ==")

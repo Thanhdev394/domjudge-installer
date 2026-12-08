@@ -124,7 +124,8 @@ không phải lỗi của bộ script:
 ```
 .
 ├── .github/workflows/
-│   └── build-portable-windows.yml   # 1 job, ubuntu-latest, workflow_dispatch
+│   ├── build-base-domjudge.yml      # build MỘT LẦN: base image + DOMjudge
+│   └── build-portable-windows.yml   # mỗi lần phát hành: base + LCOJ + đóng gói
 ├── exam-client/                     # → nén thành LCOJ-Client.zip cho học sinh
 │   ├── 1_VAO_PHONG_THI.bat
 │   ├── lcoj-lockdown.ps1            # toàn bộ logic phong tỏa
@@ -134,8 +135,8 @@ không phải lỗi của bộ script:
 │   └── README.md
 ├── portable/
 │   ├── build-vm/
-│   │   ├── build-domjudge-vm.sh     # host: tải image Debian + libguestfs
-│   │   └── guest-install.sh         # guest: cài DOMjudge, MariaDB, chroot
+│   │   ├── guest-install.sh         # chạy trong VM THẬT (systemd): cài DOMjudge
+│   │   └── lcoj-customize.sh        # virt-customize: thêm LCOJ vào base image
 │   └── teacher/
 │       ├── 1_MO_PHONG_THI.bat
 │       ├── 2_TAT_PHONG_THI.bat
