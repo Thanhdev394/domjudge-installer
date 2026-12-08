@@ -91,17 +91,26 @@ jobs:
             python3-yaml python3-venv xmlstarlet \
             shellcheck \
             cabextract
+          # python3-yaml cung cap PyYAML cho /usr/bin/python3.
+          # LUU Y: goi venv tao o buoc sau KHONG ke thua site-packages nay.
 
       # tree-sitter-powershell: kiem tra cu phap .ps1 ngay tren Linux
       - name: Cai tree-sitter-powershell
         run: |
           set -euo pipefail
           python3 -m venv /tmp/psenv
+          # Cai ca PyYAML vao venv: venv KHONG ke thua python3-yaml cua he thong,
+          # nen tien trinh nao dung venv ma can yaml thi phai co goi rieng.
           /tmp/psenv/bin/pip install --quiet --disable-pip-version-check \
-            tree-sitter tree-sitter-powershell
-          /tmp/psenv/bin/python -c "import tree_sitter_powershell, tree_sitter; print('tree-sitter OK')"
-          # Dua vao PATH de cac buoc sau dung it nhat interpreter nay
-          echo "/tmp/psenv/bin" >> "$GITHUB_PATH"
+            tree-sitter tree-sitter-powershell PyYAML
+          /tmp/psenv/bin/python -c "import tree_sitter_powershell, tree_sitter, yaml; print('venv OK: tree-sitter + PyYAML')"
+
+          # TUYET DOI KHONG them /tmp/psenv/bin vao $GITHUB_PATH.
+          # venv tao ra ca 'python' va 'python3', nen no se SHADOW python3 cua
+          # he thong; khi do moi 'python3 ...' o cac buoc sau chay bang interpreter
+          # cua venv (khong co PyYAML cua apt) -> ModuleNotFoundError: No module
+          # named 'yaml'. Thay vao do, tro dung interpreter qua 2 bien nay.
+          echo "PYTHON_VENV=/tmp/psenv/bin/python" >> "$GITHUB_ENV"
 
       # PSScriptAnalyzer: parser PowerShell that (khong can chay script)
       - name: Cai PowerShell + PSScriptAnalyzer
@@ -123,7 +132,11 @@ jobs:
       # ---------------------------------------------------------------------
       - name: Kiem tra YAML workflow
         run: |
-          python3 tools/check-yaml.py
+          set -euo pipefail
+          # Co tinh dung /usr/bin/python3 (khong phai 'python3' tren PATH):
+          # goi nay co PyYAML tu apt python3-yaml, va khong bi anh huong boi venv.
+          /usr/bin/python3 -c "import yaml; print('PyYAML', yaml.__version__)"
+          /usr/bin/python3 tools/check-yaml.py
 
       - name: Kiem tra cu phap PowerShell (parser PSScriptAnalyzer)
         run: |
@@ -152,13 +165,15 @@ jobs:
       - name: Kiem tra khoi C# nhung trong Add-Type
         run: |
           set -euo pipefail
+          # Dung interpreter cua venv (co tree-sitter VA PyYAML)
+          "$PYTHON_VENV" -c "import tree_sitter_powershell, yaml; print('checker env OK')"
           for f in exam-client/*.ps1; do
-            python3 tools/check-powershell.py "$f"
+            "$PYTHON_VENV" tools/check-powershell.py "$f"
           done
 
       - name: Kiem tra cu phap Batch (caret cuoi dong)
         run: |
-          python3 tools/check-batch.py exam-client/*.bat portable/teacher/*.bat
+          /usr/bin/python3 tools/check-batch.py exam-client/*.bat portable/teacher/*.bat
 
       - name: Kiem tra Bash (shellcheck)
         run: |
@@ -173,11 +188,11 @@ jobs:
 
       - name: Kiem tra plist SEB
         run: |
-          python3 tools/check-seb.py
+          /usr/bin/python3 tools/check-seb.py
 
       - name: Kiem tra encoding (BOM / CRLF / UTF-8)
         run: |
-          python3 tools/check-encoding.py
+          /usr/bin/python3 tools/check-encoding.py
 
       # ---------------------------------------------------------------------
       #  3. TAI QEMU PORTABLE CHO WINDOWS
@@ -288,7 +303,7 @@ jobs:
           ( cd staging && zip -r -q -X "../LCOJ-Portable-Windows.zip" . )
 
           # ==== KIEM TRA GOI: neu sai cau truc thi fail ngay tai day ====
-          python3 - <<'PYCHECK'
+          /usr/bin/python3 - <<'PYCHECK'
           import sys, zipfile
 
           ZIP = "LCOJ-Portable-Windows.zip"
