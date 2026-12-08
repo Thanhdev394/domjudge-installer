@@ -314,13 +314,6 @@ if [ ! -d "$DJ_SRC" ]; then
     echo "     (no giai nen tarball thanh payload/domjudge-src)." >&2
     exit 1
 fi
-if [ ! -f "${DJ_SRC}/configure" ]; then
-    echo "LOI: $DJ_SRC khong co file './configure'." >&2
-    echo "     Tarball GitHub KHONG kem san configure (no phai chay" >&2
-    echo "     'make dist' voi autoconf/automake). Kiem tra lai payload." >&2
-    ls -la "$DJ_SRC" >&2 2>/dev/null || true
-    exit 1
-fi
 echo "Source DOMjudge: $DJ_SRC ($(du -sh "$DJ_SRC" | cut -f1))"
 
 # -----------------------------------------------------------------------------
@@ -338,6 +331,99 @@ apt-get install -y --no-install-recommends \
     php-fpm libapache2-mod-php \
     autoconf automake libtool pkg-config \
     bison flex g++ make
+
+# -----------------------------------------------------------------------------
+# BOOTSTRAP: sinh './configure' neu payload la ban export tu Git.
+#
+# Tarball GitHub (codeload tar.gz) la git-export thuan: co configure.ac va
+# bootstrap, KHONG co configure (configure la file sinh ra, khong commit).
+# Tarball release chinh thuc tu domjudge.org thi da co san configure.
+# Nen ta phai xu ly CA HAI truong hop.
+#
+# CANH BAO: KHONG dung './bootstrap' o day.
+#   bootstrap chi la vo boc cua 'make dist', ma 'make dist' phu thuoc
+#   'distdocs' khi BUILD_DOCS=yes (mac dinh trong Makefile.global). No se
+#   build toan bo tai lieu PDF/HTML -> can sphinx + toan bo texlive (~2 GB)
+#   va rat de that bai trong may ao 20 GB.
+#   Ta chi can 3 target toi thieu:
+#       configure            -> goi autoheader + autoconf  (co configure)
+#       composer-dependencies -> composer install trong webapp/ (co vendor/)
+#   Ep BUILD_DOCS=no cho chac chan, du 'make dist' khong nam trong duong di.
+# -----------------------------------------------------------------------------
+cd "$DJ_SRC"
+
+if [ ! -f ./configure ]; then
+    echo "Khong thay ./configure - day la ban export tu Git, phai bootstrap."
+
+    if [ ! -f ./configure.ac ]; then
+        {
+            echo ""
+            echo "LOI: $DJ_SRC khong co ca './configure' lan './configure.ac'."
+            echo "     Day khong phai source DOMjudge hop le. Noi dung thu muc:"
+            ls -la "$DJ_SRC" 2>/dev/null | sed 's/^/     /' || true
+            echo ""
+            echo "     Kiem tra buoc 'Chuan bi payload cho virt-customize' trong"
+            echo "     build-domjudge-vm.sh: no phai giai nen tarball thanh"
+            echo "     payload/domjudge-src."
+        } >&2
+        exit 1
+    fi
+
+    echo "  -> make configure (autoheader + autoconf)"
+    if ! make configure >/tmp/lcoj-bootstrap-configure.log 2>&1; then
+        echo "LOI: 'make configure' that bai. 80 dong cuoi:" >&2
+        tail -80 /tmp/lcoj-bootstrap-configure.log >&2
+        exit 1
+    fi
+    tail -5 /tmp/lcoj-bootstrap-configure.log
+
+    # Du phong: mot so ban export thieu aclocal.m4 va autoheader khong tu tao.
+    if [ ! -f ./configure ]; then
+        echo "  -> 'make configure' khong sinh duoc file, thu autoreconf -fi"
+        if ! autoreconf -fi >/tmp/lcoj-autoreconf.log 2>&1; then
+            echo "LOI: 'autoreconf -fi' that bai. 80 dong cuoi:" >&2
+            tail -80 /tmp/lcoj-autoreconf.log >&2
+            exit 1
+        fi
+        tail -5 /tmp/lcoj-autoreconf.log
+    fi
+
+    if [ ! -f ./configure ]; then
+        echo "LOI: van khong co ./configure sau khi bootstrap." >&2
+        echo "     Thu muc hien tai:" >&2
+        ls -la "$DJ_SRC" 2>/dev/null | sed 's/^/     /' >&2 || true
+        exit 1
+    fi
+    echo "  -> da co ./configure"
+else
+    echo "Da co san ./configure (tarball release chinh thuc) - khong can bootstrap."
+fi
+
+# -----------------------------------------------------------------------------
+# webapp/vendor: tarball release da kem san, git-export thi KHONG.
+# 'make install-domserver' chep nguyen thu muc vendor/ vao /usr/share/domjudge,
+# nen vendor phai ton tai TRUOC khi install, neu khong webapp se trang trang
+# vi thieu autoload.php.
+# -----------------------------------------------------------------------------
+if [ ! -d "${DJ_SRC}/webapp/vendor" ]; then
+    echo "webapp/vendor chua co (ban export tu Git) - cai PHP dependencies..."
+    # COMPOSER_ALLOW_SUPERUSER: composer tu choi chay bang root neu khong co
+    # bien nay. Trong may ao ta luon la root.
+    export COMPOSER_ALLOW_SUPERUSER=1
+    if ! make composer-dependencies >/tmp/lcoj-composer.log 2>&1; then
+        echo "LOI: 'make composer-dependencies' that bai. 80 dong cuoi:" >&2
+        tail -80 /tmp/lcoj-composer.log >&2
+        exit 1
+    fi
+    tail -5 /tmp/lcoj-composer.log
+else
+    echo "webapp/vendor da co san - bo qua composer install."
+fi
+
+if [ ! -d "${DJ_SRC}/webapp/vendor" ]; then
+    echo "LOI: van khong co webapp/vendor sau khi cai composer." >&2
+    exit 1
+fi
 
 # -----------------------------------------------------------------------------
 # Build. Dung CHUNG mot lan configure cho ca domserver va judgehost.
