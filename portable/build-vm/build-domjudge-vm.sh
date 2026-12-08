@@ -84,71 +84,22 @@ fi
 log() { echo ""; echo ">>> $*"; }
 
 # ------------------------------------------------------------------ che do KVM
-# TREN RUNNER: /dev/kvm CO TON TAI nhung quyen la 0660 root:kvm, va user
-# 'runner' khong thuoc group 'kvm'. Vi vay '[ -r /dev/kvm ]' tra FALSE du
-# thiet bi co that -> truoc day ta luon chay TCG (cham gap nhieu lan).
+# /dev/kvm ton tai tren runner. Don gian nhat: kiem tra doc/ghi duoc khong.
+# Workflow da chay `sudo chmod 666 /dev/kvm` o buoc cai goi, nen sau do
+# `[ -r ] && [ -w ]` se dung. Neu quyen van khong cho, ta roi ve TCG.
 #
-# Cach xu ly: neu chua truy cap duoc thi thu cap quyen, tu nhat:
-#   1. Thu mo quyen 0666 (khong can root: ta dang la chu so huu? khong - nen
-#      thu sudo).
-#   2. Neu khong duoc, thu them user vao group kvm (can dang nhap lai de co
-#      hieu luc -> khong dung duoc trong cung job, nen chi ghi nhan).
-#   3. Kiem tra lai bang cach THU THAT: tao mot may ao nho va cho no chay.
-#      Quyen doc file khong du de ket luan - phai thu mo that su.
-kvm_usable() {
-    # (-r) la chua du: group kvm 0660 van cho -r sai voi user ngoai group.
-    # Thay vao do thu mo that: qemu-system-x86_64 voi accel=kvm.
-    if [ ! -e /dev/kvm ]; then
-        return 1
-    fi
-    timeout 20 qemu-system-x86_64 -accel kvm -machine none -nographic \
-            -nodefaults </dev/null >/dev/null 2>&1
-}
-
-if [ -e /dev/kvm ]; then
-    echo "/dev/kvm co ton tai: $(ls -l /dev/kvm)"
-    echo "User hien tai: $(id -un) ($(id -u)); group: $(id -Gn | tr ' ' ',')"
-fi
-
-if kvm_usable; then
+# KHONG con kiem tra group / usermod: group kvm chi co tac dung sau khi
+# dang nhap lai, khong dung duoc trong cung mot job CI, va chi lam log roi.
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     ACCEL="kvm"
-    echo "Phat hien /dev/kvm dung duoc -> tang toc phan cung (nhanh)."
+    echo "Phat hien /dev/kvm doc/ghi duoc ($(ls -l /dev/kvm)) -> dung KVM."
 else
+    ACCEL="tcg"
     if [ -e /dev/kvm ]; then
-        echo "/dev/kvm co nhung CHUA dung duoc (thuong do khong thuoc group kvm)."
-        echo "Thu cap quyen..."
-
-        # (1) chmod 0666 /dev/kvm
-        if sudo -n true 2>/dev/null; then
-            sudo chmod 0666 /dev/kvm 2>/dev/null || true
-            if kvm_usable; then
-                ACCEL="kvm"
-                echo "  -> da chmod 0666 /dev/kvm: dung duoc KVM."
-            else
-                echo "  -> chmod 0666 khong giup gi."
-            fi
-        else
-            echo "  -> khong co sudo de chmod."
-        fi
-
-        # (2) them vao group kvm (chi co hieu luc sau khi dang nhap lai,
-        #     nen chi ghi nhan de nguoi doc log biet cach sua tren may that)
-        if [ "${ACCEL:-tcg}" != "kvm" ]; then
-            KVM_GID="$(stat -c %g /dev/kvm 2>/dev/null || echo '?')"
-            echo "  Group cua /dev/kvm: GID=$KVM_GID"
-            echo "  Tren may that, sua bang: sudo usermod -aG kvm \$USER"
-            echo "  (can dang xuat/dang nhap lai)"
-        fi
-    fi
-
-    if [ "${ACCEL:-tcg}" != "kvm" ]; then
-        ACCEL="tcg"
-        if [ -e /dev/kvm ]; then
-            echo "Van dung TCG (phan mem, cham)."
-        else
-            echo "Khong co /dev/kvm -> dung TCG (phan mem, cham)."
-            echo "Day la truong hop binh thuong tren GitHub Actions runner."
-        fi
+        echo "/dev/kvm co nhung KHONG doc/ghi duoc: $(ls -l /dev/kvm)"
+        echo "-> dung TCG (phan mem, cham). Kiem tra buoc chmod 666 /dev/kvm."
+    else
+        echo "Khong co /dev/kvm -> dung TCG (phan mem, cham)."
     fi
 fi
 echo "Tang toc: $ACCEL"
@@ -184,7 +135,9 @@ trap cleanup EXIT
 # ------------------------------------------------------------------ kiem tra tools
 log "Kiem tra cong cu"
 MISSING=""
-for tool in qemu-img virt-customize guestfish curl tar zip unzip; do
+# virt-resize / virt-filesystems: can de mo rong THAT SU partition ben trong
+# (qemu-img resize chi mo rong container, khong dung toi /dev/sda1).
+for tool in qemu-img virt-customize virt-resize virt-filesystems guestfish curl tar zip unzip; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         MISSING="$MISSING $tool"
     fi
@@ -458,16 +411,63 @@ echo "Payload:"
 find "${WORK_DIR}/payload" -maxdepth 2 -type d -printf '  %p\n' | head -20
 
 # ------------------------------------------------------------------ tao dia
-log "Tao dia ${DISK_SIZE} tu base image"
-cp "${WORK_DIR}/base.qcow2" "${WORK_DIR}/lcoj-domjudge.qcow2"
-qemu-img resize "${WORK_DIR}/lcoj-domjudge.qcow2" "$DISK_SIZE"
-qemu-img info "${WORK_DIR}/lcoj-domjudge.qcow2" | head -6
+# QUAN TRONG: qemu-img resize CHI mo rong CONTAINER qcow2 (kich thuoc file
+# ao), KHONG dung toi phan vung ben trong. Partition /dev/sda1 van la 2.9 GB
+# cua cloud image, va `x-systemd.growfs` trong /etc/fstab KHONG chay duoc -
+# no chi chay khi systemd thuc su boot, ma virt-customize khong boot guest
+# (chi mount filesystem roi chroot).
+#
+# Hau qua truoc day: chep payload 66 MB + cai DOMjudge bang apt lam day
+# /dev/sda1 2.9 GB -> build chet giua chung.
+#
+# virt-resize mo rong THAT SU partition + filesystem ben trong, nen phai lam
+# TRUOC khi chep bat cu thu gi vao image.
+log "Mo rong dia len ${DISK_SIZE} bang virt-resize (mo rong ca partition)"
+RESIZED_IMG="${WORK_DIR}/lcoj-domjudge.qcow2"
+rm -f "$RESIZED_IMG"
+
+# virt-resize can dia dich CHUA ton tai hoac rong. Tao khung qcow2 dung kich
+# thuoc, preallocation=metadata de ghi nhanh va khong ton disk that.
+qemu-img create -f qcow2 -o preallocation=metadata "$RESIZED_IMG" "$DISK_SIZE" >/dev/null
+
+# --expand /dev/sda1: mo rong partition root (device dau tien, phan vung 1)
+# cua Debian cloud image. virt-resize tu phat hien ext4 mo rong sau do.
+if ! virt-resize --expand /dev/sda1 "${WORK_DIR}/base.qcow2" "$RESIZED_IMG"; then
+    {
+        echo ""
+        echo "=============================================================="
+        echo "LOI: virt-resize khong mo rong duoc /dev/sda1."
+        echo ""
+        echo "Kiem tra partition thuc te cua base image:"
+        echo "     virt-filesystems -a .../base.qcow2 --all --long -h"
+        echo "Neu partition root khong phai /dev/sda1 (vd /dev/vda1 hoac do"
+        echo "GPT khac), sua tham so --expand cho dung."
+        echo "=============================================================="
+    } >&2
+    exit 1
+fi
+qemu-img info "$RESIZED_IMG" | head -6
+
+# Xac nhan ben trong: partition + filesystem phai thay kich thuoc MOI.
+log "Xac nhan kich thuoc ben trong image"
+virt-filesystems -a "$RESIZED_IMG" --all --long -h || true
 
 # ------------------------------------------------------------------ customize
 log "virt-customize: chep payload + chay guest-install.sh (buoc lau nhat)"
-# -v (--verbose): in chi tiet tien trinh ben trong VM. Rat can khi apt /
-#   debootstrap ben trong that bai - neu khong co -v thi libguestfs chi tra
-#   ve "error status 1" ma khong cho biet lenh nao hong.
+
+# TAT VERBOSE. Truoc day ta bat -v de thay lenh nao ben trong bi loi, nhung
+# khi chep payload 66 MB thi libguestfs in hang nghin dong kieu
+#     guestfsd: receive_file ...
+# lam log GitHub Actions bi cat giua chung -> mat luon phan output that su
+# co ich: output cua guest-install.sh (apt, debootstrap...).
+#
+# Log nhieu hon khong co nghia la de chan doan hon. Ta CAN output cua
+# guest-install.sh, khong can trace noi bo cua libguestfs. Vi vay:
+#   - khong truyen -v cho virt-customize
+#   - unset cac bien moi truong debug/trace neu runner/nguoi dung dat san
+#     (LIBGUESTFS_TRACE se in TUNG loi goi API, rat nhieu dong)
+unset LIBGUESTFS_DEBUG LIBGUESTFS_TRACE
+
 # --memsize tang RAM cho appliance (apt can RAM).
 # KHONG dat --smp khi chay TCG: tren runner khong co /dev/kvm, nhieu vCPU
 #   gia lap thuong CON CHAM HON 1 vCPU vi chi phi dong bo, va de gay loi
@@ -479,7 +479,6 @@ else
 fi
 
 virt-customize \
-    -v \
     -a "${WORK_DIR}/lcoj-domjudge.qcow2" \
     --memsize 3072 \
     ${SMP_ARGS[@]+"${SMP_ARGS[@]}"} \
