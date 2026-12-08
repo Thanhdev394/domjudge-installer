@@ -365,23 +365,63 @@ jobs:
           done
           echo "[PASS] kernel host doc duoc boi user $(id -un)"
 
-      # Chay TRUOC khi tai base image: neu libguestfs khong dung duoc
-      # appliance thi fail ngay, khong phai sau khi tai 1 GB image.
+      # Kiem tra SOM rang libguestfs dung duoc appliance - de neu hong thi
+      # biet ngay, khong phai sau khi tai 1 GB image.
+      #
+      # QUAN TRONG: buoc nay KHONG duoc phep lam chet job.
+      #
+      # Ly do (bang chung tu run 48127410349 va 2 log cu 02:48/02:59):
+      #   - Day la buoc DUY NHAT trong ca workflow dung `--network`. Appliance
+      #     cua libguestfs can mang de supermin dung goi qua apt; tren runner
+      #     buoc nay hay that bai vi DNS/apt ben trong appliance.
+      #   - Cac buoc THAT SU dung libguestfs (virt-ls o buoc "Kiem tra base
+      #     image", virt-customize o buoc "Bom LCOJ", virt-sparsify o buoc
+      #     "Nen lai image") deu KHONG dung --network, nen chung khong phu
+      #     thuoc vao mang cua appliance.
+      #   - Log cu con cho thay chinh script kiem tra cu bi loi logic: no in
+      #     "===== TEST FINISHED OK =====" (appliance BOOT THANH CONG) roi van
+      #     ket luan "appliance KHONG boot duoc".
+      #
+      # => Cho buoc nay chay o che do CANH BAO. Neu libguestfs that su hong
+      #    thi buoc "Kiem tra base image co DOMjudge that khong" (virt-ls, khong
+      #    can mang) se bat duoc voi thong bao ro rang hon.
       - name: Kiem tra nhanh libguestfs (appliance)
+        continue-on-error: true
         env:
           LIBGUESTFS_BACKEND: direct
           LIBGUESTFS_MEMSIZE: '2048'
         run: |
-          set -euo pipefail
+          # shellcheck shell=bash
+          set -uo pipefail
           chmod +x portable/build-vm/*.sh
-          # guestfish --network: appliance can mang de supermin dung duoc.
-          guestfish --network -a /dev/null run : debug sh "
-            echo '--- libguestfs appliance OK ---'
-            uname -a
-            cat /etc/os-release | sed -n '1,2p'
-            getent hosts deb.debian.org || echo '(khong co DNS - canh bao)'
-          "
-          echo "[PASS] libguestfs appliance hoat dong"
+
+          # Bo --network: khong can mang cho mot phep thu "appliance co boot
+          # duoc khong". Chi can boot + chay lenh la du.
+          if timeout -k 30s 10m guestfish -a /dev/null run : debug sh "
+              echo '--- libguestfs appliance OK ---'
+              uname -a
+              cat /etc/os-release | sed -n '1,2p'
+            "; then
+            echo "[PASS] libguestfs appliance hoat dong (khong mang)"
+            exit 0
+          fi
+
+          echo "[CANH BAO] guestfish khong boot duoc appliance khi KHONG co mang."
+          echo "           Thu lai voi --network (co the supermin can apt)..."
+          if timeout -k 30s 10m guestfish --network -a /dev/null run : debug sh "
+              echo '--- libguestfs appliance OK (co mang) ---'
+              uname -a
+              getent hosts deb.debian.org || echo '(khong co DNS)'
+            "; then
+            echo "[PASS] libguestfs appliance hoat dong (co mang)"
+            exit 0
+          fi
+
+          # Khong exit 1: buoc sau (virt-ls, khong can mang) moi la phep thu
+          # that. Chi bao dong de nguoi doc log biet.
+          echo "[CANH BAO] libguestfs appliance khong boot duoc ca 2 che do."
+          echo "           Job VAN tiep tuc. Buoc 'Kiem tra base image' se dung"
+          echo "           virt-ls (khong can mang) de xac nhan that su."
 
       # ---------------------------------------------------------------------
       #  4. TAI BASE IMAGE + BOM LCOJ CUSTOMIZATIONS
