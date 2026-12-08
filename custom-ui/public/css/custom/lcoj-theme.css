@@ -1,0 +1,78 @@
+/* ==========================================================================
+   LCOJ — Giao diện tuỳ biến cho DOMjudge
+   --------------------------------------------------------------------------
+   File này được tự động nạp vào MỌI trang của DOMjudge (trang chủ, scoreboard,
+   trang đội, trang jury...) nhờ cơ chế "custom assets" có sẵn của DOMjudge
+   (hàm Twig `customAssetFiles`): mọi file đặt trong
+   public/css/custom/*.css sẽ được chèn <link> vào <head>.
+
+   Muốn đổi nhận diện thương hiệu LCOJ: chỉ cần sửa các biến trong :root
+   bên dưới, KHÔNG cần đọc/sửa các file .twig của DOMjudge.
+   Lưu ý: đây là file đang được bind-mount, sửa xong chỉ cần F5 trang web.
+   ========================================================================== */
+
+:root {
+    --lcoj-primary: #0b5ed7;
+    --lcoj-primary-dark: #084298;
+    --lcoj-accent: #ff8a3d;
+    --lcoj-text: #1c2430;
+    --lcoj-radius: 10px;
+}
+
+/* Thanh điều hướng trên cùng */
+.navbar {
+    background: linear-gradient(90deg, var(--lcoj-primary-dark), var(--lcoj-primary)) !important;
+    border-radius: 0;
+}
+
+.navbar .navbar-brand,
+.navbar .nav-link,
+.navbar .navbar-text {
+    color: #ffffff !important;
+    font-weight: 600;
+    letter-spacing: .2px;
+}
+
+.navbar .nav-link:hover,
+.navbar .nav-link:focus {
+    color: var(--lcoj-accent) !important;
+}
+
+/* Nút bấm */
+.btn-primary {
+    background-color: var(--lcoj-primary);
+    border-color: var(--lcoj-primary);
+    border-radius: var(--lcoj-radius);
+}
+
+.btn-primary:hover,
+.btn-primary:focus {
+    background-color: var(--lcoj-primary-dark);
+    border-color: var(--lcoj-primary-dark);
+}
+
+/* Bảng scoreboard / danh sách bài nộp */
+.table thead th {
+    background-color: #eef3fb;
+    color: var(--lcoj-text);
+}
+
+.table-hover > tbody > tr:hover > * {
+    background-color: #f6f9ff;
+}
+
+/* Hộp nội dung */
+.card,
+.modal-content {
+    border-radius: var(--lcoj-radius);
+    border-color: #e3e8ef;
+}
+
+/* Chân trang (nếu theme thêm vào) */
+.lcoj-footer {
+    margin-top: 2rem;
+    padding: 1rem 0;
+    text-align: center;
+    color: #6c757d;
+    font-size: .875rem;
+}

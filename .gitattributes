@@ -1,0 +1,39 @@
+# ============================================================================
+#  Chuẩn hoá line-ending khi làm việc trên Windows
+# ============================================================================
+
+# Mặc định: Git tự phát hiện text/binary
+* text=auto
+
+# --- Script PowerShell: PHẢI giữ CRLF ---------------------------------------
+*.ps1   text eol=crlf
+
+# --- Script shell (legacy-installer): PHẢI giữ LF ---------------------------
+*.sh    text eol=lf
+
+# --- Cấu hình / tài liệu: LF ------------------------------------------------
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.md    text eol=lf
+*.json  text eol=lf
+
+# --- Giao diện --------------------------------------------------------------
+# Template Twig: LF cho ổn định giữa các máy
+*.twig  text eol=lf
+# CSS/JS: LF
+*.css   text eol=lf
+*.js    text eol=lf
+
+# --- Binary: không đổi line-ending ------------------------------------------
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.svg   text eol=lf
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.eot   binary
+*.tar   binary
+*.gz    binary
