@@ -17,6 +17,18 @@
 # =============================================================================
 set -euo pipefail
 
+# ERR trap: in ra DUNG dong va DUNG lenh da that bai.
+#
+# Vi sao can: voi `set -euo pipefail`, mot lenh tra ve khac 0 se lam script
+# thoat NGAY va IM LANG. Truoc day tren runner ta chi thay:
+#     virt-customize: error: /root/lcoj/guest-install.sh: command exited with
+#                      an error
+# ma khong biet dong nao hong - phai doan va doc log rat lau.
+#
+# LUU Y ve $LINENO trong trap: no tro toi dong chua lenh da that bai.
+# $BASH_COMMAND cho biet chinh lenh do.
+trap 'echo "[ERROR] guest-install.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2' ERR
+
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C
 
@@ -37,7 +49,7 @@ step() {
 }
 
 step "0. Thong tin he thong"
-cat /etc/os-release | head -3
+sed -n '1,3p' /etc/os-release
 uname -r
 echo "Kernel cgroup: $(stat -fc %T /sys/fs/cgroup)"
 
@@ -128,7 +140,8 @@ NET_OK=0
 
 # (a) Phai co default route that su
 if ip route show default 2>/dev/null | grep -q 'default'; then
-    echo "  default route : $(ip route show default | head -1)"
+    # Dung sed thay vi `| head -1`: tranh SIGPIPE khi co nhieu default route.
+    echo "  default route : $(ip route show default 2>/dev/null | sed -n '1p')"
 else
     echo "  default route : KHONG CO"
 fi
@@ -274,27 +287,134 @@ fi
 mysql --socket=/run/mysqld/mysqld.sock -uroot -e "SELECT VERSION();"
 
 # -----------------------------------------------------------------------------
-step "4. Them kho DOMjudge va cai dat domserver + judgehost"
+step "4. Build DOMjudge TU SOURCE trong payload (khong dung kho .deb)"
 
-curl -fsSL https://domjudge.org/repokey.asc -o /usr/share/keyrings/domjudge.asc
-chmod 644 /usr/share/keyrings/domjudge.asc
+# -----------------------------------------------------------------------------
+# VI SAO BUILD TU SOURCE, KHONG DUNG KHO .DEB:
+#
+# Kho https://www.domjudge.org/debian da ngung cap nhat tu 8.1.0-1. Goi
+# 8.1.0 do KHONG tuong thich voi PHP 8.2 mac dinh cua Debian 12 (Bookworm),
+# nen cai tu kho se ra mot ban domserver khong chay duoc.
+#
+# Trong khi do payload da co san source: /root/lcoj/domjudge-src (build
+# script tai tarball tu codeload.github.com theo dung DOMJUDGE_VERSION roi
+# giai nen). Vay build truc tiep tu do la ban moi nhat va dung phien ban.
+#
+# Quy trinh chinh thuc cua DOMjudge tu tarball:
+#     ./configure --prefix=... && make domserver && make install-domserver
+#     ./configure --prefix=... && make judgehost && make install-judgehost
+# (configure CUNG chay mot lan, dung chung cho ca hai target).
+# -----------------------------------------------------------------------------
 
-cat > /etc/apt/sources.list.d/domjudge.list <<'EOF'
-# Chi lay goi domjudge-* tu kho nay; cac goi khac van lay tu Debian 12.
-deb [signed-by=/usr/share/keyrings/domjudge.asc] https://domjudge.org/debian unstable/
-EOF
+DJ_SRC="/root/lcoj/domjudge-src"
+if [ ! -d "$DJ_SRC" ]; then
+    echo "LOI: khong thay source DOMjudge tai $DJ_SRC" >&2
+    echo "     Payload phai chua thu muc domjudge-src/ - kiem tra buoc" >&2
+    echo "     'Chuan bi payload cho virt-customize' trong build-domjudge-vm.sh" >&2
+    echo "     (no giai nen tarball thanh payload/domjudge-src)." >&2
+    exit 1
+fi
+if [ ! -f "${DJ_SRC}/configure" ]; then
+    echo "LOI: $DJ_SRC khong co file './configure'." >&2
+    echo "     Tarball GitHub KHONG kem san configure (no phai chay" >&2
+    echo "     'make dist' voi autoconf/automake). Kiem tra lai payload." >&2
+    ls -la "$DJ_SRC" >&2 2>/dev/null || true
+    exit 1
+fi
+echo "Source DOMjudge: $DJ_SRC ($(du -sh "$DJ_SRC" | cut -f1))"
 
-apt-get update -y
-apt-cache policy domjudge-domserver | head -20
+# -----------------------------------------------------------------------------
+# Go phu thuoc cua build-from-source.
+# Danh sach nay lay tu doc DOMjudge chinh thuc (install-domserver.rst) va
+# install-judgehost.rst, cong them cac goi ma ta da cai o step 2.
+# -----------------------------------------------------------------------------
+echo "Cai them goi phu thuoc cho build tu source..."
+# KHONG dung `| head` o day: voi `set -o pipefail`, `head` dong pipe som se
+# lam lenh truoc no nhan SIGPIPE (exit 141) va `set -e` se giet script.
+# Day chinh la kieu loi "silent exit code 1" da tung lam build dung lai ma
+# khong ro nguyen nhan.
+apt-get install -y --no-install-recommends \
+    composer gettext ntpsec-ntpdate \
+    php-fpm libapache2-mod-php \
+    autoconf automake libtool pkg-config \
+    bison flex g++ make
 
-# dbconfig-common: khong hoi, khong gui, tu dong cai DB
-apt-get install -y \
-    -o Dpkg::Options::="--force-confdef" \
-    -o Dpkg::Options::="--force-confold" \
-    domjudge-domserver domjudge-judgehost
+# -----------------------------------------------------------------------------
+# Build. Dung CHUNG mot lan configure cho ca domserver va judgehost.
+# --enable-fhs: cai theo FHS (/usr/share/domjudge, /etc/domjudge,
+#   /var/lib/domjudge...) de khop voi cac duong dan ma script nay dung o
+#   cac step sau (WEBAPP_DIR=/usr/share/domjudge/webapp, DJ_VERSION_ETC=/etc/domjudge).
+# -----------------------------------------------------------------------------
+cd "$DJ_SRC"
 
-echo "Goi DOMjudge da cai xong:"
-dpkg -l | grep -E '^ii\s+domjudge' || true
+echo "Chay ./configure --enable-fhs ..."
+# Chuyen huong ra file de log khong bi cat, va in 80 dong cuoi neu loi.
+if ! ./configure --enable-fhs >/tmp/lcoj-configure.log 2>&1; then
+    echo "LOI: ./configure that bai. 80 dong cuoi:" >&2
+    tail -80 /tmp/lcoj-configure.log >&2
+    exit 1
+fi
+tail -5 /tmp/lcoj-configure.log
+
+echo "make domserver (co the mat vai phut)..."
+if ! make domserver >/tmp/lcoj-make-domserver.log 2>&1; then
+    echo "LOI: 'make domserver' that bai. 80 dong cuoi:" >&2
+    tail -80 /tmp/lcoj-make-domserver.log >&2
+    exit 1
+fi
+tail -5 /tmp/lcoj-make-domserver.log
+
+echo "make install-domserver..."
+if ! make install-domserver >/tmp/lcoj-install-domserver.log 2>&1; then
+    echo "LOI: 'make install-domserver' that bai. 80 dong cuoi:" >&2
+    tail -80 /tmp/lcoj-install-domserver.log >&2
+    exit 1
+fi
+tail -5 /tmp/lcoj-install-domserver.log
+
+echo "make judgehost..."
+if ! make judgehost >/tmp/lcoj-make-judgehost.log 2>&1; then
+    echo "LOI: 'make judgehost' that bai. 80 dong cuoi:" >&2
+    tail -80 /tmp/lcoj-make-judgehost.log >&2
+    exit 1
+fi
+tail -5 /tmp/lcoj-make-judgehost.log
+
+echo "make install-judgehost..."
+if ! make install-judgehost >/tmp/lcoj-install-judgehost.log 2>&1; then
+    echo "LOI: 'make install-judgehost' that bai. 80 dong cuoi:" >&2
+    tail -80 /tmp/lcoj-install-judgehost.log >&2
+    exit 1
+fi
+tail -5 /tmp/lcoj-install-judgehost.log
+
+# -----------------------------------------------------------------------------
+# Kiem tra da cai dung cho.
+# -----------------------------------------------------------------------------
+echo "Kiem tra ket qua cai dat:"
+for p in /usr/share/domjudge/webapp/bin/console \
+         /usr/share/domjudge/etc/dbpasswords.secret \
+         /usr/bin/dj_make_chroot /usr/sbin/dj_make_chroot \
+         /etc/domjudge; do
+    if [ -e "$p" ]; then
+        echo "  [OK]   $p"
+    else
+        echo "  [CANH BAO] khong thay $p"
+    fi
+done
+ls -la /etc/domjudge 2>/dev/null | head -20 || true
+
+# Creator user/group: trinh cai dat cua DOMjudge (make install-*) thuong da
+# tao san. Kiem tra lai cho chac vi cac step sau can.
+getent group domjudge >/dev/null || groupadd --system domjudge
+getent passwd domjudge >/dev/null || \
+    useradd --system -g domjudge -d /nonexistent -M -s /bin/false domjudge
+getent group domjudge-run >/dev/null || groupadd --system domjudge-run
+getent passwd domjudge-run >/dev/null || \
+    useradd -d /nonexistent -g domjudge-run -M -s /bin/false domjudge-run
+
+echo "Phien ban da cai:"
+/usr/share/domjudge/webapp/bin/console --version 2>/dev/null || true
 
 # -----------------------------------------------------------------------------
 step "5. Apache: phuc vu DOMjudge ngay tai goc http://<IP>/ (cong 80)"
@@ -474,9 +594,19 @@ step "9. Judgehost: chroot, cgroups, systemd"
 
 # 9.1 Chroot cho viec cham bai (debootstrap tu mirror Debian)
 CHROOT_DIR="/var/lib/domjudge/chroot"
-if [ -x /usr/sbin/dj_make_chroot ]; then
+# Voi --enable-fhs, DOMjudge cai dj_make_chroot vao /usr/bin (khong phai
+# /usr/sbin nhu goi .deb cu). Tim ca hai cho chac.
+DJ_MAKE_CHROOT=""
+for cand in /usr/bin/dj_make_chroot /usr/sbin/dj_make_chroot; do
+    if [ -x "$cand" ]; then
+        DJ_MAKE_CHROOT="$cand"
+        break
+    fi
+done
+if [ -n "$DJ_MAKE_CHROOT" ]; then
+    echo "Dung $DJ_MAKE_CHROOT"
     if [ ! -d "${CHROOT_DIR}/usr" ]; then
-        /usr/sbin/dj_make_chroot \
+        "$DJ_MAKE_CHROOT" \
             -d "${CHROOT_DIR}" \
             -D Debian -R stable \
             -i python3 \
@@ -489,7 +619,9 @@ if [ -x /usr/sbin/dj_make_chroot ]; then
         echo "Chroot da ton tai - bo qua dj_make_chroot"
     fi
 else
-    echo "LOI: khong tim thay /usr/sbin/dj_make_chroot"
+    echo "LOI: khong tim thay dj_make_chroot (da tim /usr/bin va /usr/sbin)." >&2
+    echo "     Kiem tra 'make install-judgehost' co chay thanh cong khong." >&2
+    ls -la /usr/bin/dj_* /usr/sbin/dj_* 2>/dev/null || true
     exit 1
 fi
 
@@ -650,7 +782,14 @@ if ! grep -qi 'domjudge\|lcoj' /tmp/lcoj-index.html; then
 fi
 
 echo "--- Kiem tra file client ---"
-curl -fsSI --max-time 10 http://localhost/client/LCOJ-Client.zip | head -8
+# KHONG pipe sang `head`: voi pipefail, head dong pipe som -> curl nhan
+# SIGPIPE -> script chet du HTTP request da thanh cong. Ghi ra file roi doc.
+if curl -fsSI --max-time 10 http://localhost/client/LCOJ-Client.zip \
+        -o /tmp/lcoj-client-headers.txt; then
+    sed -n '1,8p' /tmp/lcoj-client-headers.txt
+else
+    echo "  [CANH BAO] khong lay duoc header cua LCOJ-Client.zip"
+fi
 
 echo "--- Kiem tra API bang tai khoan admin ---"
 API_CHECK=0
