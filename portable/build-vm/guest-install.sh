@@ -50,8 +50,43 @@ else
     echo "[guest-install] CANH BAO: khong ghi duoc $LOG_FILE - chi log ra console"
 fi
 
+# -----------------------------------------------------------------------------
+# KHONG BAO GIO HOI GI. Day la cai bay da lam treo build hon 1 gio.
+#
+# Debconf/ucf co the bat cua so hoi (man hinh xanh) khi:
+#   - cai goi co cau hinh (postfix, tzdata, mariadb-server, php...)
+#   - goi hoi "giu cau hinh cu hay lay ban moi" (ucf)
+# Khong co TTY thi no khong hoi duoc nhung cung khong thoat -> TREO.
+# -----------------------------------------------------------------------------
 export DEBIAN_FRONTEND=noninteractive
+export DEBCONF_NONINTERACTIVE_SEEN=true
+export UCF_FORCE_CONFFOLD=1
+export UCF_FORCE_CONFNEW=0
+export APT_LISTCHANGES_FRONTEND=none
+export NEEDRESTART_MODE=a
 export LC_ALL=C
+# Apt khong duoc tu mo trinh soan thao / phan trang
+export EDITOR=/bin/true
+export PAGER=/bin/cat
+
+# Preseed postfix: neu goi nao keo postfix vao thi no khong hoi
+# "General type of mail configuration". (mariadb-server/php khong keo
+# postfix, nhung mot so goi phu thuoc co the.)
+if command -v debconf-set-selections >/dev/null 2>&1; then
+    echo "postfix postfix/main_mailer_type string 'No configuration'" \
+        | debconf-set-selections || true
+    echo "postfix postfix/mailname string localhost" \
+        | debconf-set-selections || true
+fi
+
+# Moi lenh apt deu phai co 2 tuy chon nay, neu khong dpkg co the dung lai
+# hoi "Configuration file X: keep / install / show diff".
+APT_OPTS=(
+    -y
+    -o Dpkg::Options::=--force-confdef
+    -o Dpkg::Options::=--force-confold
+    -o Dpkg::Use-Pty=0
+)
 
 DOMJUDGE_VERSION="${DOMJUDGE_VERSION:-9.0.2}"
 DJ_VERSION_ETC="/etc/domjudge"
@@ -175,11 +210,11 @@ ip -brief a 2>/dev/null | sed 's/^/  /' || true
 # -----------------------------------------------------------------------------
 step "2. Cai goi he thong"
 
-apt-get update -y
+apt-get update -y -o Dpkg::Use-Pty=0
 
 # --no-install-recommends: image nho hon, it goi rac hon.
 # libcgroup2 (khong phai libcgroup1 - goi do khong ton tai tren bookworm).
-apt-get install -y --no-install-recommends \
+apt-get install "${APT_OPTS[@]}" --no-install-recommends \
     ca-certificates curl gnupg \
     mariadb-server mariadb-client \
     apache2 libapache2-mod-php \
@@ -297,7 +332,7 @@ echo "Source: $SRC_DIR ($(du -sh "$SRC_DIR" | cut -f1))"
 
 # Go phu thuoc build-from-source (them composer/autoconf cho truong hop
 # git-export phai bootstrap).
-apt-get install -y --no-install-recommends \
+apt-get install "${APT_OPTS[@]}" --no-install-recommends \
     composer autoconf automake libtool pkg-config \
     bison flex
 
@@ -550,18 +585,77 @@ echo "Dung $DJ_MAKE_CHROOT"
 # debootstrap can nhieu thoi gian + mang. Tren may ao that (KVM) viec nay
 # chay that su duoc, khac voi chroot truoc day.
 if [ ! -d "${CHROOT_DIR}/usr" ]; then
-    echo "Tao chroot cham bai (debootstrap) - co the mat 3-10 phut..."
-    if ! "$DJ_MAKE_CHROOT" \
+    # ---------------------------------------------------------------
+    # TREO O DAY LA NGUYEN NHAN CHINH CUA "hong 1 gio 06 phut".
+    #
+    # dj_make_chroot chay cac lenh sau BEN TRONG chroot:
+    #     in_chroot "apt-get update && apt-get dist-upgrade"
+    #     in_chroot "apt-get install $INSTALLDEBS"
+    # KHONG co `-y`. Apt khong co TTY thi in
+    #     Do you want to continue? [Y/n]
+    # roi doi mai mai -> treo vo han.
+    #
+    # `-y` cua dj_make_chroot chi tat cau hoi "remove chroot dir?" cua
+    # chinh no, KHONG tac dung len apt ben trong.
+    #
+    # Sua 2 lop:
+    #   (a) ep bien moi truong - in_chroot dung `chroot DIR /bin/sh -c`,
+    #       shell do KE THUA moi truong cua ta.
+    #   (b) ghi apt config TOAN CUC (file), doc lap voi (a).
+    #
+    # timeout -k 30s 25m: chan tren cung neu van con cho hoi.
+    # ---------------------------------------------------------------
+    cat > /etc/apt/apt.conf.d/99-lcoj-noninteractive <<'APTCONF'
+// LCOJ: khong bao gio hoi khi chay apt (ke ca trong chroot)
+APT::Get::Assume-Yes "true";
+Dpkg::Options {
+   "--force-confdef";
+   "--force-confold";
+};
+Dpkg::Use-Pty "false";
+APTCONF
+
+    # debootstrap tao chroot HOAN TOAN MOI -> file config tren host khong
+    # tu dong co trong do. Ta chep vao sau khi debootstrap xong (xem duoi).
+    export APT_CONFIG_FILE=/etc/apt/apt.conf.d/99-lcoj-noninteractive
+
+    echo "Tao chroot cham bai (debootstrap) - co the mat 3-15 phut..."
+    echo "Ep apt noninteractive: DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-noninteractive}, APT::Get::Assume-Yes=true"
+
+    if ! timeout -k 30s 25m env \
+            DEBIAN_FRONTEND=noninteractive \
+            DEBCONF_NONINTERACTIVE_SEEN=true \
+            APT_LISTCHANGES_FRONTEND=none \
+            NEEDRESTART_MODE=a \
+            UCF_FORCE_CONFFOLD=1 \
+            "$DJ_MAKE_CHROOT" \
             -d "${CHROOT_DIR}" \
             -D Debian -R stable \
             -i python3 \
             -r default-jdk-headless,default-jre-headless,pypy3 \
-            -y >/tmp/lcoj-chroot.log 2>&1; then
-        echo "LOI: dj_make_chroot that bai. 80 dong cuoi:" >&2
+            -y 2>&1 | tee /tmp/lcoj-chroot.log; then
+        RC=${PIPESTATUS[0]}
+        echo "LOI: dj_make_chroot that bai (rc=$RC). 80 dong cuoi:" >&2
         tail -80 /tmp/lcoj-chroot.log >&2
         exit 1
     fi
-    tail -20 /tmp/lcoj-chroot.log
+    echo "dj_make_chroot xong."
+
+    # Chep ca 2 lop bao ve vao chroot, phong khi sau nay co lenh apt khac
+    # chay ben trong.
+    if [ -d "${CHROOT_DIR}/etc/apt/apt.conf.d" ]; then
+        if cp /etc/apt/apt.conf.d/99-lcoj-noninteractive \
+              "${CHROOT_DIR}/etc/apt/apt.conf.d/99-lcoj-noninteractive"; then
+            echo "[OK] da chep apt config noninteractive vao chroot"
+        else
+            echo "[CANH BAO] khong chep duoc apt config vao chroot." >&2
+            echo "           (khong nghiem trong: chuoi dj_make_chroot da cai dat" >&2
+            echo "            xong, va ta con lop bien moi truong)" >&2
+        fi
+    else
+        echo "[CANH BAO] chroot khong co /etc/apt/apt.conf.d" >&2
+    fi
+    unset APT_CONFIG_FILE
 else
     echo "Chroot da ton tai - bo qua dj_make_chroot"
 fi
@@ -639,8 +733,8 @@ fi
 # -----------------------------------------------------------------------------
 step "10. Don dep de image nho"
 
-apt-get -y autoremove --purge
-apt-get -y clean
+apt-get "${APT_OPTS[@]}" autoremove --purge
+apt-get -y -o Dpkg::Use-Pty=0 clean
 rm -rf /var/lib/apt/lists/*
 rm -rf /tmp/*
 # Source VA tarball khong can trong base image: step 4 va step 8 da dung

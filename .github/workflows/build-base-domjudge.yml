@@ -387,7 +387,11 @@ jobs:
               # cloud-init noi vao console, nen moi dong cua guest-install.sh
               # se hien ngay trong log GitHub Actions.
               set -o pipefail
-              /root/guest-install.sh 2>&1 \
+              # timeout -k 30s 35m: chan TREN CUNG cho guest-install.sh.
+              # Runner co timeout 40m o phia QEMU, nen day phai NHO HON de
+              # khach kip sync + poweroff sach se thay vi bi cat ngang.
+              #   -k 30s : sau khi het 35m, gui SIGTERM; 30s sau thi SIGKILL
+              timeout -k 30s 35m /root/guest-install.sh 2>&1 \
                 | tee -a /var/log/lcoj-guest-install.log
               RC=$?
               echo "=== LCOJ: guest-install.sh ket thuc, RC=$RC ==="
@@ -397,18 +401,18 @@ jobs:
                 echo "LCOJ-BUILD-FAILED rc=$RC"
                 echo "--- 60 dong cuoi cua log ---"
                 tail -60 /var/log/lcoj-guest-install.log || true
-                sleep 10
-                # 'poweroff' KHONG co -f: cho systemd unmount /dev/vda sach se
-                # truoc khi tat. 'poweroff -f' cat dien ngay -> kernel bao
-                #     I/O error, dev vda, sector ...
-                # va filesystem co the khong duoc flush het.
-                poweroff
+                sleep 5
+                # 'systemctl poweroff -i': -i = "ignore inhibitors", bo qua
+                # nhung thu co the chan viec tat may (vd session dang mo).
+                # KHONG dung -f: de systemd unmount /dev/vda sach se.
+                sync
+                systemctl poweroff -i || poweroff
                 exit 1
               fi
               echo "LCOJ-BUILD-OK"
               sync
               sleep 2
-              poweroff
+              systemctl poweroff -i || poweroff
           # Tat cloud-init sau lan chay nay de cac lan boot sau nhanh
           always: false
           CLOUDINIT_END
@@ -437,23 +441,50 @@ jobs:
           fi
           echo "ACCEL=${ACCEL[*]}"
 
-          # ---- chay QEMU o nen, ghi log ----
-          # -nographic: tat cua so do hoa (runner khong co X)
-          # serial file: bat toan bo console ra file de doc sau
+          # -----------------------------------------------------------------
+          # CHAY QEMU VA STREAM SERIAL RA STDOUT
+          #
+          # LOI CU: `-serial file:serial.log` -> QEMU ghi console vao FILE,
+          # khong ra stdout. Suot 1 gio 06 phut GitHub Actions khong hien
+          # gi ngoai dong "ACCEL=-enable-kvm -cpu host", va ta khong biet
+          # no dang chay hay da treo.
+          #
+          # SUA: bo `-serial file:...`. Khi dang o che do `-nographic`, QEMU
+          # da mac dinh noi serial console ra stdio. Ta chi can:
+          #   - KHONG dung `-monitor none` (de `mon:stdio` mac dinh)
+          #   - pipe qua `stdbuf -oL -eL tee` de TUNG DONG ra ngay lap tuc
+          #
+          # `-no-reboot`: khach reboot -> QEMU thoat thay vi reboot vong vo
+          # (vd systemd reboot sau khi cai kernel moi). Khong co no, ta co
+          # the doi mai mai.
+          #
+          # timeout -k 30s 40m: cung cung. Sau 40 phut, SIGTERM; neu khong
+          # chet trong 30s nua thi SIGKILL. Step KHONG THE vuot 40 phut.
+          # -----------------------------------------------------------------
           set +e
-          timeout 7200 qemu-system-x86_64 \
-            "${ACCEL[@]}" \
-            -m 4096 -smp 4 \
-            -nographic \
-            -drive file=work.qcow2,if=virtio,format=qcow2 \
-            -drive file=seed.iso,if=virtio,format=raw,readonly=on \
-            -netdev user,id=net0 \
-            -device virtio-net-pci,netdev=net0 \
-            -serial file:serial.log \
-            -monitor none
-          QEMU_RC=$?
+          timeout -k 30s 40m \
+            stdbuf -oL -eL \
+            qemu-system-x86_64 \
+              "${ACCEL[@]}" \
+              -m 4096 -smp 4 \
+              -nographic \
+              -no-reboot \
+              -drive file=work.qcow2,if=virtio,format=qcow2 \
+              -drive file=seed.iso,if=virtio,format=raw,readonly=on \
+              -netdev user,id=net0 \
+              -device virtio-net-pci,netdev=net0 \
+              2>&1 | tee serial.log
+          QEMU_RC=${PIPESTATUS[0]}
           set -e
+          echo ""
           echo "QEMU ket thuc voi ma $QEMU_RC"
+          case "$QEMU_RC" in
+            0)   echo "  (khach da poweroff sach se)" ;;
+            124) echo "  [TIMEOUT] QEMU bi cat boi timeout 40m" ;;
+            137) echo "  [TIMEOUT/KILL] QEMU bi SIGKILL sau 40m+30s" ;;
+            *)   echo "  (QEMU tra ve ma $QEMU_RC)" ;;
+          esac
+          echo "Kich thuoc serial.log: $(wc -l < serial.log) dong"
 
           # ---- bao cao log ----
           echo "############ CONSOLE LOG (600 dong cuoi) ############"
