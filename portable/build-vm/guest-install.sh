@@ -210,19 +210,68 @@ collation-server         = utf8mb4_unicode_ci
 sql_mode                 = STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
 EOF
 
+# BAT BUOC phai hieu: guest-install.sh chay trong CHROOT do virt-customize
+# tao ra, KHONG co systemd lam PID 1. Vi vay moi lenh `systemctl start` /
+# `service ... start` deu bi bo qua voi thong bao:
+#     Running in chroot, ignoring command 'start'
+# va mariadbd KHONG BAO GIO duoc khoi dong -> moi lenh mysql sau do that bai:
+#     ERROR 2002 (HY000): Can't connect to local server through socket
+#     '/run/mysqld/mysqld.sock' (2)
+#
+# Cach lam dung:
+#   - `systemctl enable`: CHI tao symlink trong /etc/systemd/system/*.wants,
+#     khong can systemd dang chay -> dung duoc trong chroot, giu nguyen de
+#     MariaDB tu khoi dong khi may ao THAT SU boot.
+#   - Khoi dong mariadbd TRUC TIEP o foreground/background de lam viec ngay
+#     trong luc build.
 systemctl enable mariadb
-systemctl start mariadb
 
-# Cho MariaDB san sang
-for i in $(seq 1 60); do
-    if mysqladmin ping --silent 2>/dev/null; then
+# /run la tmpfs, khong ton tai trong chroot -> phai tao thu muc socket.
+mkdir -p /run/mysqld
+chown mysql:mysql /run/mysqld
+
+echo "Khoi dong mariadbd truc tiep (khong qua systemd)..."
+mariadbd --user=mysql \
+         --datadir=/var/lib/mysql \
+         --socket=/run/mysqld/mysqld.sock &
+MARIADB_PID=$!
+
+# trap: tat MariaDB + Apache MOT CACH SACH truoc khi virt-customize unmount
+# image. Neu chi kill -9, InnoDB khong kip flush -> image co the hong hoac lan
+# boot sau phai recovery. `mariadb-admin shutdown` va `apache2ctl stop` la
+# cach tat dung.
+#
+# Thu tu quan trong: tat Apache TRUOC (no dang giu ket noi toi MySQL), roi moi
+# tat MariaDB. Tat nguoc lai co the de lai file InnoDB o trang thai mo.
+cleanup_services() {
+    apache2ctl stop >/dev/null 2>&1 || true
+    mariadb-admin --socket=/run/mysqld/mysqld.sock shutdown >/dev/null 2>&1 \
+        || kill "$MARIADB_PID" 2>/dev/null \
+        || true
+    wait "$MARIADB_PID" 2>/dev/null || true
+}
+trap cleanup_services EXIT
+
+# Cho MariaDB san sang (toi da 60 giay). Dung --socket tuong minh: trong
+# chroot khong co /var/run/mysqld/mysqld.sock mac dinh.
+MARIADB_READY=0
+for i in $(seq 1 30); do
+    if mariadb-admin --socket=/run/mysqld/mysqld.sock ping --silent >/dev/null 2>&1; then
         echo "MariaDB da san sang (lan thu $i)."
+        MARIADB_READY=1
         break
     fi
     sleep 2
 done
+if [ "$MARIADB_READY" != "1" ]; then
+    echo "LOI: MariaDB khong khoi dong duoc sau 60 giay." >&2
+    echo "     Kiem tra log: tail -50 /var/log/mysql/error.log" >&2
+    exit 1
+fi
 
-mysql -uroot -e "SELECT VERSION();"
+# -uroot qua socket (chua co mat khau o giai doan nay - mariadb trong Debian
+# dung unix_socket auth cho root).
+mysql --socket=/run/mysqld/mysqld.sock -uroot -e "SELECT VERSION();"
 
 # -----------------------------------------------------------------------------
 step "4. Them kho DOMjudge va cai dat domserver + judgehost"
@@ -313,8 +362,9 @@ if [ -f "${WEBAPP_DIR}/config/static.yaml" ]; then
         "${WEBAPP_DIR}/config/static.yaml" || true
 fi
 
+# Chi `enable` (tao symlink) - systemd khong chay trong chroot nen
+# `restart` se bi bo qua. Apache chi can khoi dong khi may ao that su boot.
 systemctl enable apache2
-systemctl restart apache2
 
 # -----------------------------------------------------------------------------
 step "6. restapi.secret - sua URL cho khop goc web moi"
@@ -482,7 +532,10 @@ fi
 cat /etc/systemd/system/create-cgroups.service
 cat /etc/systemd/system/domjudge-judgedaemon@.service
 
-systemctl daemon-reload
+# `daemon-reload` bao systemd doc lai unit files - can systemd dang chay,
+# trong chroot se loi -> guard `|| true`.
+# `enable` chi tao symlink -> chay duoc binh thuong trong chroot.
+systemctl daemon-reload 2>/dev/null || true
 systemctl enable create-cgroups.service
 systemctl enable domjudge-judgehost.target
 
@@ -527,15 +580,47 @@ chmod 0770 /var/cache/domjudge 2>/dev/null || true
 # -----------------------------------------------------------------------------
 step "11. Dong goi lai cache, khoi dong lai dich vu"
 
-systemctl restart mariadb
-sleep 3
-systemctl restart apache2
+# KHONG `restart`: systemd khong chay trong chroot (xem giai thich o step 3).
+# Chi giu `enable` de ca hai tu khoi dong khi may ao boot that.
+# MariaDB van dang chay tu step 3 (do mariadbd khoi dong truc tiep) va se
+# duoc tat sach boi trap EXIT o cuoi script.
 systemctl enable apache2 mariadb
 
 # Tat cloud-init de boot nhanh va khong cho mang
 touch /etc/cloud/cloud-init.disabled 2>/dev/null || true
 
-# Cho trang web tra loi (toi da 120s)
+# -----------------------------------------------------------------------------
+# Khoi dong Apache TRUC TIEP de kiem tra web/API ngay trong luc build.
+#
+# Vi sao: cac buoc duoi day goi `curl http://localhost/` va `/api/contests`.
+# Apache khong the chay qua systemd (chroot khong co systemd PID 1), nen neu
+# chi `enable` thi KHONG co process nao lang nghe cong 80 -> curl that bai
+# 100% va script luon bao "http://localhost/ khong tra loi".
+#
+# Kiem tra qua HTTP la kiem tra co gia tri nhat (no xac nhan Apache + PHP +
+# DOMjudge + DB thuc su phoi hop duoc). Vi vay ta khoi dong Apache that, chu
+# khong bo kiem tra.
+echo "Khoi dong apache2 truc tiep (khong qua systemd)..."
+# apache2ctl start se tu tao /var/run/apache2, /var/lock/apache2 neu thieu.
+if ! apache2ctl start; then
+    echo "LOI: khong khoi dong duoc apache2 trong chroot."
+    tail -50 /var/log/apache2/error.log 2>/dev/null || true
+    exit 1
+fi
+
+# Cho Apache san sang (toi da 30s) - kiem tra rieng, truoc khi thu DOMjudge.
+APACHE_OK=0
+for i in $(seq 1 15); do
+    if curl -fsS --max-time 5 http://localhost/ >/dev/null 2>&1; then
+        APACHE_OK=1
+        echo "Apache da nghe cong 80 (lan thu $i)."
+        break
+    fi
+    sleep 2
+done
+
+# Cho trang DOMjudge tra loi (toi da 120s). Apache co the da len nhung PHP
+# con can thoi gian ket noi DB lan dau.
 WEB_OK=0
 for i in $(seq 1 60); do
     if curl -fsS --max-time 5 http://localhost/ >/tmp/lcoj-index.html 2>/dev/null; then
@@ -548,8 +633,12 @@ done
 
 if [ "$WEB_OK" -ne 1 ]; then
     echo "LOI: http://localhost/ khong tra loi."
+    echo "     APACHE_OK=$APACHE_OK (0 = Apache chua tung nghe cong 80)"
     tail -50 /var/log/apache2/error.log 2>/dev/null || true
-    journalctl -u apache2 --no-pager -n 50 2>/dev/null || true
+    # journalctl can systemd/journald dang chay -> trong chroot se khong co
+    # gi. Van goi (co guard) de neu chay ngoai chroot thi co log.
+    journalctl -u apache2 --no-pager -n 50 2>/dev/null \
+        || echo "     (khong co journald trong chroot - xem error.log o tren)"
     exit 1
 fi
 
@@ -578,7 +667,8 @@ done
 if [ "$API_CHECK" -ne 1 ]; then
     echo "LOI: dang nhap API bang ${ADMIN_USER}/${ADMIN_PASS} that bai."
     echo "     Kiem tra: dj_setup_database status, va log apache."
-    dj_setup_database status || true
+    # dj_setup_database doc trang thai qua PHP console + DB, khong can systemd.
+    dj_setup_database status 2>&1 | head -30 || true
     exit 1
 fi
 head -c 400 /tmp/lcoj-api.json; echo
