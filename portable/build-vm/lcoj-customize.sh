@@ -205,6 +205,52 @@ fi
 DB_URL="mysql://${DB_USER}:${DB_PASS}@localhost:3306/${DB_NAME}"
 
 # Chay console bang www-data de khong tao file cache cua root trong var/
+#
+# ---------------------------------------------------------------------------
+# Tai sao ep --socket thay vi tin vao localhost:3306
+# ---------------------------------------------------------------------------
+# `dj_setup_database` (sql/dj_setup_database.in, ham create_db_users) tao user
+# DB nhu sau:
+#     CREATE USER IF NOT EXISTS '<user>'@'localhost' IDENTIFIED BY '<pass>';
+# tuc la user CHI hop le khi ket noi tu host 'localhost'.
+#
+# Voi MariaDB/MySQL, host 'localhost' nghia la KET NOI SOCKET. Neu client di
+# TCP 127.0.0.1 thi server thay host = '127.0.0.1', KHONG khop 'localhost'
+# -> "ERROR 1045 (28000): Access denied".
+#
+# PDO mysql voi host=localhost thuong tu chon socket, nhung do phu thuoc vao
+# mysqld.default_socket va bien MYSQL_UNIX_PORT trong moi truong chroot. Neu
+# socket khong tim thay, PDO roi ve TCP -> Access denied nhu tren.
+#
+# Vi vay script nay lam 2 viec:
+#   1. Kiem tra socket CHINH XAC (dung duong dan da truyen cho mariadbd o tren)
+#      co ton tai khong -> neu khong, bao loi ro rang thay vi de PDO roi ve TCP.
+#   2. Dang nhap thu bang chinh user DB qua socket do. Neu that bai thi dung
+#      ngay tai day voi thong bao de hieu, khong phai doc stack trace PHP.
+#
+# Sau 2 buoc tren, DB_URL van de nguyen localhost:3306 (PDO se tu chon socket
+# vi host='localhost'), nhung luc nay ta da BIET CHAC socket do hoat dong.
+# Khong doi sang dang URL co tham so unix_socket vi phu thuoc vao phien ban
+# Doctrine DBAL; localhost da du va da duoc kiem chung ngay truoc do.
+# ---------------------------------------------------------------------------
+DB_SOCKET="/run/mysqld/mysqld.sock"
+if [ ! -S "$DB_SOCKET" ]; then
+    echo "LOI: khong thay socket MariaDB tai $DB_SOCKET" >&2
+    echo "     mariadbd da khoi dong nhung khong tao socket - khong the chay console." >&2
+    exit 1
+fi
+echo "Socket MariaDB: $DB_SOCKET"
+
+# Kiem tra user DB that su dang nhap duoc QUA SOCKET truoc khi goi console.
+# Lam o day de neu sai thi bao loi ro rang, khong phai doc stack trace PHP.
+if ! mariadb --socket="$DB_SOCKET" -u "$DB_USER" -p"$DB_PASS" \
+        -e 'SELECT 1;' >/dev/null 2>&1; then
+    echo "LOI: user DB '$DB_USER' khong dang nhap duoc qua socket $DB_SOCKET" >&2
+    echo "     (kiem tra host cua user trong mysql.user - phai la 'localhost')" >&2
+    exit 1
+fi
+echo "Da xac nhan user DB '$DB_USER' dang nhap duoc qua socket."
+
 su -s /bin/sh www-data -c \
     "cd ${WEBAPP_DIR} && DATABASE_URL='${DB_URL}' php bin/console domjudge:reset-user-password ${ADMIN_USER} '${ADMIN_PASS}' -n"
 
