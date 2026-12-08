@@ -24,10 +24,63 @@
 # =============================================================================
 set -euo pipefail
 
-# ERR trap: in ra DUNG dong va DUNG lenh da that bai.
-# Trong may ao that, output di vao console + journal, nen thong diep nay la
-# thu duy nhat chi ra loi o dau khi doc log CI.
-trap 'echo "[ERROR] guest-install.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2' ERR
+# -----------------------------------------------------------------------------
+# ERR trap: in ra DUNG dong va DUNG lenh da that bai, VA LUU LOG.
+#
+# ⚠ VI SAO PHAI LUU LOG O DAY (khong chi o buoc 10):
+#
+#   Khi script chet giua chung (vd buoc 8), buoc 10 (don dep) KHONG BAO GIO
+#   CHAY. Nghia la khong co buoc nao copy log sang /root. Workflow se phai
+#   doc thang /var/log/lcoj-guest-install.log.
+#
+#   Nhung file do duoc ghi boi `exec > >(tee -a "$LOG_FILE")` - tee chay BAT
+#   DONG BO. File tren dia LUON TRE hon stdout. Da kiem chung: ghi 5 dong roi
+#   cp ngay -> ban copy chi co 5 dong trong khi goc co 6. Dong BI MAT la dong
+#   MOI NHAT - va khi build FAIL thi dong moi nhat chinh la dong bao loi.
+#   => Log doc duoc se cut dung cho quan trong nhat.
+#
+#   Vi vay trap phai: (1) cho tee bat kip, (2) copy log sang /root.
+#   Dung $LOG_FILE duoc dinh nghia SAU trap nay, nen trong trap phai dung
+#   duong dan truc tiep thay vi bien (trap chay luc that bai, luc do bien
+#   da duoc gan - nhung de an toan cu dung literal).
+# -----------------------------------------------------------------------------
+LOG_FILE_FIXED=/var/log/lcoj-guest-install.log
+
+# Luu log xuong /root. Dung chung cho ca ERR trap va EXIT trap.
+save_log_now() {
+    # sync khong day duoc du lieu dang nam trong pipe cua tee, nhung sleep
+    # ngan du de tee xu ly not buffer cua no (da kiem chung thuc te).
+    sync
+    sleep 1
+    [ -s "$LOG_FILE_FIXED" ] || return 0
+    cp -f "$LOG_FILE_FIXED" /root/lcoj-guest-install.log 2>/dev/null || return 0
+    sync
+}
+
+# (1) ERR trap: in ra DUNG dong va DUNG lenh da that bai.
+#
+# ⚠ PHAI VIET INLINE, KHONG DUOC GOI HAM.
+#
+#   Khi `trap HAM ERR`, ben trong HAM thi $LINENO tro ve DONG TRONG HAM
+#   (noi viet cau echo), khong phai dong lenh da that bai. Da kiem chung:
+#       trap ham    -> LINENO=4  (dong dinh nghia ham)   <-- SAI
+#       trap inline -> LINENO=5  (dong lenh that bai)    <-- DUNG
+#
+#   Thong bao "that bai tai dong N" ma N sai thi vo dung - va ta da doc
+#   nhieu log cu voi so dong sai. Vi vay phan in thong bao de inline, chi
+#   goi save_log_now (khong can $LINENO) ben trong.
+trap 'rc=$?; echo "[ERROR] guest-install.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2; echo "[ERROR] exit code: $rc" >&2; save_log_now; if [ -s /root/lcoj-guest-install.log ]; then echo "[ERROR] da luu log sang /root/lcoj-guest-install.log ($(wc -l < /root/lcoj-guest-install.log) dong)" >&2; fi' ERR
+
+# (2) EXIT trap: chay voi MOI duong thoat.
+#
+# ⚠ VI SAO CAN CA EXIT TRAP KHI DA CO ERR TRAP:
+#   `exit 1` TUONG MINH (co 62 cho trong script nay) KHONG kich hoat ERR trap.
+#   Da kiem chung: script ket thuc bang `exit 1`, ERR trap khong chay, log
+#   khong duoc luu. Ma phan lon nhanh loi cua script ta deu ket thuc bang
+#   `exit 1` sau khi in thong bao ro rang.
+#   EXIT trap chay trong MOI truong hop (het lenh, exit N, loi) => log luon
+#   duoc luu, ke ca khi buoc 10 (don dep) khong bao gio chay toi.
+trap save_log_now EXIT
 
 # -----------------------------------------------------------------------------
 # Stream log ra CA console lan file.
@@ -274,7 +327,22 @@ ip -brief a 2>/dev/null | sed 's/^/  /' || true
 # -----------------------------------------------------------------------------
 step "2. Cai goi he thong"
 
-apt-get update -y -o Dpkg::Use-Pty=0
+# `apt-get update` co the fail tam thoi (mang chua san sang, mirror cham).
+# Buoc 1 da cho mang, nhung van nen retry vai lan truoc khi bo cuoc: mot lan
+# DNS treo khong dang lam hong ca build 40 phut.
+APT_UPDATE_OK=0
+for i in 1 2 3; do
+    if apt-get update -y -o Dpkg::Use-Pty=0; then
+        APT_UPDATE_OK=1
+        break
+    fi
+    echo "CANH BAO: apt-get update that bai (lan ${i}/3), thu lai sau 10s..." >&2
+    sleep 10
+done
+if [ "$APT_UPDATE_OK" -ne 1 ]; then
+    echo "LOI: apt-get update that bai 3 lan lien tiep - khong the cai goi." >&2
+    exit 1
+fi
 
 # --no-install-recommends: image nho hon, it goi rac hon.
 # libcgroup2 (khong phai libcgroup1 - goi do khong ton tai tren bookworm).
@@ -365,8 +433,17 @@ collation-server         = utf8mb4_unicode_ci
 sql_mode                 = STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
 EOF
 
-systemctl enable mariadb
-systemctl restart mariadb
+# Boc if: duoi `set -e`, mot lenh systemctl fail se lam chet script. Ket qua
+# that su duoc kiem chung ngay ben duoi bang vong ping mariadb-admin.
+if ! systemctl enable mariadb; then
+    echo "CANH BAO: 'systemctl enable mariadb' that bai." >&2
+fi
+if ! systemctl restart mariadb; then
+    echo "LOI: 'systemctl restart mariadb' that bai." >&2
+    systemctl status mariadb --no-pager -l 2>&1 | tail -40 >&2 || true
+    journalctl -u mariadb --no-pager -n 60 >&2 || true
+    exit 1
+fi
 
 # Cho MariaDB san sang - day la systemd THAT, nen service se that su chay.
 MARIADB_READY=0
@@ -1133,8 +1210,16 @@ mkdir -p /var/log
 
 # ---- 6.5 Khoi dong ----
 # systemd THAT -> enable + restart chay that su.
-systemctl enable "php${PHP_VER}-fpm"
-systemctl restart "php${PHP_VER}-fpm"
+# Boc if: duoi `set -e` mot lenh systemctl fail se lam chet script.
+# Ket qua that su duoc kiem chung bang vong doi is-active ngay ben duoi.
+if ! systemctl enable "php${PHP_VER}-fpm"; then
+    echo "CANH BAO: 'systemctl enable php${PHP_VER}-fpm' that bai." >&2
+fi
+if ! systemctl restart "php${PHP_VER}-fpm"; then
+    echo "LOI: 'systemctl restart php${PHP_VER}-fpm' that bai." >&2
+    systemctl status "php${PHP_VER}-fpm" --no-pager -l 2>&1 | tail -40 >&2 || true
+    exit 1
+fi
 
 FPM_OK=0
 for i in $(seq 1 30); do
@@ -1170,8 +1255,14 @@ if ! nginx -t >/tmp/lcoj-nginx-test.log 2>&1; then
 fi
 tail -3 /tmp/lcoj-nginx-test.log
 
-systemctl enable nginx
-systemctl restart nginx
+if ! systemctl enable nginx; then
+    echo "CANH BAO: 'systemctl enable nginx' that bai." >&2
+fi
+if ! systemctl restart nginx; then
+    echo "LOI: 'systemctl restart nginx' that bai." >&2
+    systemctl status nginx --no-pager -l 2>&1 | tail -40 >&2 || true
+    exit 1
+fi
 
 NGINX_OK=0
 for i in $(seq 1 30); do
@@ -1228,7 +1319,7 @@ RA_SECRET="${DJ_VERSION_ETC}/restapi.secret"
 RA_SECRET_JUDGE="${DJ_VERSION_ETC}/restapi.secret"
 
 if [ -f "$RA_SECRET" ]; then
-    echo "Truoc khi sua:"; cat "$RA_SECRET"
+    echo "Truoc khi sua:"; cat "$RA_SECRET" 2>/dev/null || true
     awk 'BEGIN{FS="[ \t]+";OFS="\t"}
          /^[[:space:]]*#/ {print; next}
          NF>=4 {print $1, "http://localhost/api/", $3, $4; next}
@@ -1236,7 +1327,7 @@ if [ -f "$RA_SECRET" ]; then
     mv "${RA_SECRET}.new" "$RA_SECRET"
     chown root:domjudge "$RA_SECRET" 2>/dev/null || true
     chmod 0640 "$RA_SECRET"
-    echo "Sau khi sua:"; cat "$RA_SECRET"
+    echo "Sau khi sua:"; cat "$RA_SECRET" 2>/dev/null || true
 else
     echo "CANH BAO: khong thay $RA_SECRET" >&2
 fi
@@ -1517,14 +1608,82 @@ for b in judgedaemon runguard create_cgroups; do
     echo "  [OK] ${JUDGE_BINDIR}/${b}"
 done
 
-sed "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
-    "${JUDGE_SRC}/create-cgroups.service.in" \
+# ---- Chon nguon cho unit file ----
+#
+# `make judgehost` (judge/Makefile, SUBST_FILES) SINH RA:
+#     create-cgroups.service            <- da configure, KHONG con placeholder
+#     domjudge-judgedaemon@.service     <- da configure
+# tu cac file .in tuong ung.
+#
+# Vay co san file da configure. Nhung truoc day ta lai doc .in GOC va tu sed
+# - mong manh: chi can tarball/ban source khong con file .in (hoac doi ten)
+# la `sed` fail ngay, va duoi `set -e` script chet KHONG co thong bao ro rang.
+#
+# SUA: uu tien file DA CONFIGURE do make sinh; chi khi no khong ton tai moi
+# quay ve .in va tu thay placeholder.
+pick_unit_src() {
+    # $1 = ten goc (khong .in)
+    if [ -f "${JUDGE_SRC}/$1" ]; then
+        echo "${JUDGE_SRC}/$1"
+    elif [ -f "${JUDGE_SRC}/$1.in" ]; then
+        echo "${JUDGE_SRC}/$1.in"
+    else
+        return 1
+    fi
+}
+
+CG_SRC=$(pick_unit_src create-cgroups.service) || {
+    echo "LOI: khong tim thay create-cgroups.service (hoac .in) trong $JUDGE_SRC" >&2
+    ls -1 "$JUDGE_SRC" 2>/dev/null | sed 's/^/     /' >&2 || true
+    exit 1
+}
+# Neu la file da configure thi khong con placeholder -> sed vo hai (khong khop).
+sed "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" "$CG_SRC" \
     > /etc/systemd/system/create-cgroups.service
 
+# Substitution cho domjudge-judgedaemon@.service.
+#
+# Template upstream (judge/domjudge-judgedaemon@.service.in) chua BON placeholder:
+#     @RUNUSER@        - dong 7, trong comment: "@RUNUSER@-0, @RUNUSER@-1, etc."
+#     @judgehost_bindir@
+#     @DOMJUDGE_USER@
+#     (va @RUNGROUP@ o mot so phien ban)
+#
+# Makefile cua upstream thay chung bang macro substconfigvars (paths.mk.in),
+# trong do CO dong:
+#     -e 's,@RUNUSER[@],@RUNUSER@,g'
+#     -e 's,@RUNGROUP[@],@RUNGROUP@,g'
+#
+# Ban sua cu cua ta chi thay @judgehost_bindir@ va @DOMJUDGE_USER@, bo sot
+# @RUNUSER@. Ket qua: service file con nguyen "@RUNUSER@-0" trong comment,
+# roi buoc kiem tra placeholder ben duoi bat duoc va exit 1 -> hong ca build
+# o buoc 8 (dung trieu chung trong log).
+#
+# SUA: thay du ca bon placeholder nhu upstream.
+# RUNUSER tren Debian 12 = "domjudge" (user ma DOMjudge chay judgedaemon).
+# RUNGROUP = "nogroup" (khop gid=65534 cua domjudge-run-* trong log).
+JD_SRC=$(pick_unit_src 'domjudge-judgedaemon@.service') || {
+    echo "LOI: khong tim thay domjudge-judgedaemon@.service (hoac .in) trong $JUDGE_SRC" >&2
+    ls -1 "$JUDGE_SRC" 2>/dev/null | sed 's/^/     /' >&2 || true
+    exit 1
+}
+# 4 phep thay: neu nguon da la file configure thi chung khong khop -> vo hai.
 sed -e "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
     -e 's|@DOMJUDGE_USER@|domjudge|g' \
-    "${JUDGE_SRC}/domjudge-judgedaemon@.service.in" \
+    -e 's|@RUNUSER@|domjudge|g' \
+    -e 's|@RUNGROUP@|nogroup|g' \
+    "$JD_SRC" \
     > /etc/systemd/system/domjudge-judgedaemon@.service
+
+# Khang dinh: KHONG con placeholder nao trong file vua sinh. Dat ngay sau
+# sed de neu con thi bao loi tai cho, khong phai doi den cuoi buoc.
+if grep -qE '@[A-Za-z_]+@' /etc/systemd/system/domjudge-judgedaemon@.service; then
+    echo "LOI: sed chua thay het placeholder trong domjudge-judgedaemon@.service:" >&2
+    grep -nE '@[A-Za-z_]+@' /etc/systemd/system/domjudge-judgedaemon@.service \
+        | sed 's/^/     /' >&2
+    exit 1
+fi
+
 
 # Them [Install] vao judgedaemon@.service (template goc thieu).
 if ! grep -q '^\[Install\]' /etc/systemd/system/domjudge-judgedaemon@.service; then
@@ -1542,27 +1701,52 @@ cp -f "${JUDGE_SRC}/domjudge-judgehost.target" \
     /etc/systemd/system/domjudge-judgehost.target
 
 # Kiem tra placeholder con sot lai -> service se hong.
+#
+# CHI xet cac dong CO HIEU LUC. Placeholder nam trong comment (# ...) khong
+# lam hong unit file: systemd bo qua comment. Truoc day ta grep ca file nen
+# bat nham comment va bao loi gia; nguoc lai neu chi loai comment ma placeholder
+# van nam trong ExecStart thi phai chet. Vi vay:
+#   - bo qua dong bat dau bang #  va dong trong
+#   - con placeholder o bat ky dong nao khac => LOI THAT, exit 1
 for u in create-cgroups.service domjudge-judgedaemon@.service; do
-    if grep -qE '@[A-Za-z_]+@' "/etc/systemd/system/$u"; then
-        echo "LOI: /etc/systemd/system/$u con placeholder chua thay:" >&2
-        grep -nE '@[A-Za-z_]+@' "/etc/systemd/system/$u" | sed 's/^/     /' >&2
+    BAD=$(grep -vE '^[[:space:]]*(#|$)' "/etc/systemd/system/$u" \
+          | grep -nE '@[A-Za-z_]+@' || true)
+    if [ -n "$BAD" ]; then
+        echo "LOI: /etc/systemd/system/$u con placeholder o dong co hieu luc:" >&2
+        printf '%s\n' "$BAD" | sed 's/^/     /' >&2
         exit 1
     fi
 done
 
+# || true: day la buoc IN THONG TIN, khong phai kiem tra. Duoi `set -eo
+# pipefail`, mot grep khong match se lam ca pipeline tra 1 => script chet chi
+# vi khong in duoc dong nao. Da kiem chung: exit=1, khong in dong tiep theo.
 echo "--- create-cgroups.service ---"
-grep -E 'ExecStart|WantedBy' /etc/systemd/system/create-cgroups.service | sed 's/^/  /'
+grep -E 'ExecStart|WantedBy' /etc/systemd/system/create-cgroups.service \
+    2>/dev/null | sed 's/^/  /' || true
 echo "--- domjudge-judgedaemon@.service ---"
-grep -E 'ExecStart|^User=|WantedBy' /etc/systemd/system/domjudge-judgedaemon@.service | sed 's/^/  /'
+grep -E 'ExecStart|^User=|WantedBy' /etc/systemd/system/domjudge-judgedaemon@.service \
+    2>/dev/null | sed 's/^/  /' || true
 
-systemctl daemon-reload
+# ⚠ Duoi `set -e` (dong 25), BAT KY lenh nao tra khac 0 deu lam chet script.
+# `systemctl` co the fail vi nhieu ly do chinh dang (unit loi, dbus chua san,
+# instance khong hop le...). Vi vay moi lenh systemctl phai duoc boc `if` hoac
+# noi `|| true`; roi tu kiem chung ket qua bang buoc kiem tra rieng ben duoi.
+if ! systemctl daemon-reload; then
+    echo "CANH BAO: systemctl daemon-reload that bai." >&2
+fi
 
 # create-cgroups.service: Type=oneshot, RemainAfterExit=true.
 # 'enable' tao symlink cho lan boot sau; 'start' chay ngay bay gio de cac
 # cgroup ton tai truoc khi judgedaemon can.
-systemctl enable create-cgroups.service
-systemctl enable domjudge-judgehost.target
-systemctl enable domjudge-judgedaemon@0.service
+for u in create-cgroups.service domjudge-judgehost.target \
+         domjudge-judgedaemon@0.service; do
+    if systemctl enable "$u"; then
+        echo "[OK] enable $u"
+    else
+        echo "CANH BAO: 'systemctl enable $u' that bai." >&2
+    fi
+done
 
 # enable la mot chuyen; kiem tra symlink THAT SU duoc tao.
 JD_ENABLED=0
@@ -1584,10 +1768,36 @@ if [ "$JD_ENABLED" -ne 1 ]; then
     done
 fi
 
-systemctl start create-cgroups.service
+# ---- 8.4 Khoi dong create-cgroups.service - PHAI boc if ----
+#
+# ⚠ DAY LA LOI THAT SU DA GAY CHET BUILD.
+#
+# create_cgroups (judge/create_cgroups.in cua upstream) chay:
+#     if ! echo "+memory" >> /sys/fs/cgroup/cgroup.subtree_control; then
+#         cgroup_error_and_usage "Error: Cannot add +memory ..."   # exit 1
+#     fi
+# Kernel chi co memory controller khi boot voi cgroup_enable=memory.
+# Nhung tham so do moi duoc them vao /etc/default/grub o buoc 8.5 (NGAY SAU
+# day) va chi co hieu luc sau khi REBOOT - ma image dong lai ngay, khong reboot.
+# => Trong lan build nay, create_cgroups CHAC CHAN exit 1 khi cgroup v2.
+#
+# Voi `set -e`, mot lenh `systemctl start` khong boc if se lam CHET SCRIPT
+# ngay tai do (da kiem chung: exit=1, khong in duoc dong nao tiep theo).
+# => Buoc 8.5, 9, 10 khong bao gio chay, image khong duoc dong.
+#
+# SUA: boc if + || true. Day la buoc "tao cgroup NGAY BAY GIO de kiem tra",
+# khong phai dieu kien song con: khi VM boot lan sau, create-cgroups.service
+# se chay voi day du cgroup_enable=memory (da ghi o 8.5) va thanh cong.
+if ! systemctl start create-cgroups.service; then
+    echo "CANH BAO: create-cgroups.service khong start duoc ngay bay gio." >&2
+    echo "         Binh thuong khi cgroup_enable=memory chua co hieu luc" >&2
+    echo "         (moi them o buoc 8.5, can reboot). Lan boot sau se OK." >&2
+    systemctl status create-cgroups.service --no-pager -l 2>&1 | tail -20 >&2 || true
+fi
 
 if ! systemctl is-active --quiet create-cgroups.service; then
     echo "CANH BAO: create-cgroups.service khong o trang thai active." >&2
+    echo "         (chap nhan duoc - xem giai thich o tren)" >&2
     systemctl status create-cgroups.service --no-pager -l 2>&1 | tail -20 >&2 || true
 fi
 
@@ -1629,7 +1839,8 @@ else
     fi
 
     echo "--- $GRUB_FILE ---"
-    grep '^GRUB_CMDLINE_LINUX' "$GRUB_FILE" | sed 's/^/  /'
+    # || true: in thong tin, khong phai kiem tra (xem giai thich o buoc 8.3).
+    grep '^GRUB_CMDLINE_LINUX' "$GRUB_FILE" 2>/dev/null | sed 's/^/  /' || true
 
     # update-grub sinh /boot/grub/grub.cfg tu cac file tren.
     if update-grub >/tmp/lcoj-update-grub.log 2>&1; then
@@ -1660,7 +1871,17 @@ fi
 step "9. Kiem tra API + web truoc khi dong image"
 
 echo "--- Tieu de trang chu ---"
-curl -fsS --max-time 10 http://localhost/ -o /tmp/lcoj-index.html
+# Boc if: `curl -fsS` tra khac 0 khi HTTP != 2xx. Duoi `set -e` mot lenh
+# curl tran se lam chet script NGAY TAI DAY ma khong in thong bao ro rang.
+# Day la buoc KIEM TRA truoc khi dong image: hong thi phai bao ro va dung,
+# khong phai chet lang le.
+if ! curl -fsS --max-time 10 http://localhost/ -o /tmp/lcoj-index.html; then
+    echo "LOI: khong lay duoc trang chu http://localhost/ (nginx/php-fpm?)." >&2
+    systemctl status nginx --no-pager -l 2>&1 | tail -30 >&2 || true
+    systemctl status "php${PHP_VER}-fpm" --no-pager -l 2>&1 | tail -30 >&2 || true
+    tail -40 /var/log/nginx/error.log 2>/dev/null >&2 || true
+    exit 1
+fi
 grep -o -i '<title>[^<]*</title>' /tmp/lcoj-index.html | head -3 || true
 if ! grep -qi 'domjudge\|lcoj' /tmp/lcoj-index.html; then
     echo "CANH BAO: trang chu khong giong DOMjudge." >&2
@@ -1688,10 +1909,21 @@ fi
 # -----------------------------------------------------------------------------
 step "10. Don dep de image nho"
 
-apt-get "${APT_OPTS[@]}" autoremove --purge
-apt-get -y -o Dpkg::Use-Pty=0 clean
-rm -rf /var/lib/apt/lists/*
-rm -rf /tmp/*
+# ⚠ DAY LA BUOC DON DEP, KHONG PHAI BUOC CAI DAT.
+#
+# Duoi `set -e`, mot lenh apt tran se lam chet script ngay tai day. Nhung luc
+# nay moi thu da cai xong, chi con don dep cho image nho. Mot loi don dep
+# (apt bi khoa, goi giu lai khong cho purge, ...) KHONG duoc phep lam mat
+# ca 40 phut build - va te hon la lam image khong duoc dong lai du da xong.
+# => tat ca deu || true, va in canh bao de van biet.
+if ! apt-get "${APT_OPTS[@]}" autoremove --purge; then
+    echo "CANH BAO: autoremove --purge that bai (bo qua, khong anh huong cai dat)." >&2
+fi
+if ! apt-get -y -o Dpkg::Use-Pty=0 clean; then
+    echo "CANH BAO: apt-get clean that bai (bo qua)." >&2
+fi
+rm -rf /var/lib/apt/lists/* || true
+rm -rf /tmp/* || true
 # Source VA tarball khong can trong base image: step 4 va step 8 da dung
 # xong. Tarball ~50 MB, neu de lai se nam trong base image VINH VIEN (bi
 # chep lai moi lan build portable).
@@ -1705,19 +1937,48 @@ echo "Da xoa source va tarball: con trong / = $(df -h / | awk 'NR==2 {print $4}'
 #   doc bang virt-cat o buoc sau. Ket qua: build thanh cong nhung khong
 #   con log de doi chieu, va khi FAIL thi mat toan bo bang chung.
 #
-# Dung -not -name de loai tru file cua ta ra, va luon copy sang /root
-# (noi khong bi don dep) TRUOC khi xoa.
-cp -f /var/log/lcoj-guest-install.log /root/lcoj-guest-install.log \
-    2>/dev/null || true
-
+# Dung -not -name de loai tru file cua ta ra.
 find /var/log -type f -name '*.log' \
     -not -name 'lcoj-guest-install.log' -delete 2>/dev/null || true
 find /var/log -type f -name '*.gz' -delete 2>/dev/null || true
 
-# Copy lai lan nua SAU khi don dep, de chac chan ban trong /root la moi nhat
-# (va con nguyen ca khi /var/log bi xoa).
-cp -f /var/log/lcoj-guest-install.log /root/lcoj-guest-install.log \
-    2>/dev/null || true
+# -----------------------------------------------------------------------------
+# ⚠ LOG CO THE BI CHUP THIEU DONG CUOI - PHAI XU LY DUNG
+#
+# `exec > >(tee -a "$LOG_FILE") 2>&1` (dong 47) chay tee BAT DONG BO trong
+# mot subshell. When script ghi ra stdout, tee moi doc va ghi vao file. Nghia
+# la file tren dia LUON TRE hon stdout mot chut.
+#
+# Da kiem chung: cp file log ngay sau khi ghi 5 dong -> ban copy chi co 5
+# dong trong khi file goc da co 6. Dong BI MAT chinh la dong MOI NHAT - ma
+# khi build FAIL thi dong moi nhat lai chinh la dong bao loi.
+#
+# VI VAY: khong the chi `cp` roi tin. Phai:
+#   1. cho tee bat kip (sync + sleep ngan)
+#   2. cp, roi doi chieu so dong; neu thieu thi cho va cp lai
+# -----------------------------------------------------------------------------
+
+# Cho tee ghi het ra dia truoc khi chup.
+sync
+sleep 1
+
+cp -f "$LOG_FILE" /root/lcoj-guest-install.log 2>/dev/null || true
+
+# Doi chieu: neu ban copy ngan hon ban goc thi tee chua ghi kip -> thu lai.
+# (Toi da 5 lan, moi lan cho 0.5s; khong bao gio treo vo han.)
+for attempt in 1 2 3 4 5; do
+    SRC_LINES=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
+    DST_LINES=$(wc -l < /root/lcoj-guest-install.log 2>/dev/null || echo 0)
+    if [ "$DST_LINES" -ge "$SRC_LINES" ] 2>/dev/null; then
+        break
+    fi
+    echo "[guest-install] log tren dia chua day du ($DST_LINES/$SRC_LINES dong)," >&2
+    echo "                 cho tee ghi tiep (lan ${attempt}/5)..." >&2
+    sleep 0.5
+    sync
+    cp -f "$LOG_FILE" /root/lcoj-guest-install.log 2>/dev/null || true
+done
+
 if [ -s /root/lcoj-guest-install.log ]; then
     echo "[OK] log da luu tai /root/lcoj-guest-install.log ($(wc -l < /root/lcoj-guest-install.log) dong)"
 else
@@ -1756,4 +2017,11 @@ echo ""
 echo "############################################################"
 echo "## CAI DAT BASE IMAGE HOAN TAT"
 echo "############################################################"
-cat /root/BASE-DOMJUDGE-THONG-TIN.txt
+# || true: day la lenh CUOI CUNG cua script. Neu `cat` loi vi ly do gi do
+# (file bi xoa, quyen), script se tra ve 1 va workflow bao FAIL du MOI THU
+# da cai dat xong. Chi la in thong tin -> khong duoc phep lam hong ket qua.
+cat /root/BASE-DOMJUDGE-THONG-TIN.txt 2>/dev/null || true
+
+# Khang dinh thanh cong: dong nay PHAI la output cuoi cung. Workflow grep
+# 'CAI DAT BASE IMAGE HOAN TAT' trong log de xac dinh thanh cong.
+exit 0
