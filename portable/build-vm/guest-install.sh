@@ -561,11 +561,34 @@ fi
 #   judgehost_bindir    = $bindir = /usr/bin     <- KHONG phai /usr/sbin
 #   judgehost_chrootdir = /chroot/domjudge
 #   judgehost_judgedir  = /var/lib/domjudge/judgings
-echo "Chay ./configure --enable-fhs --prefix=/usr ..."
+# -----------------------------------------------------------------------------
+# ⚠ BUG DA SUA: --prefix=/usr KHONG tu dong cho ra /etc
+#
+#   Lan chay that (PR #21) cai vao /usr/etc/domjudge:
+#       Domserver install complete. Admin web interface password can be
+#       found in: /usr/etc/domjudge/initial_admin_password.secret
+#       [LOI] thieu /etc/domjudge
+#
+#   Toi da tin rang autoconf co special-case:
+#       if test "$prefix" = /usr; then sysconfdir=/etc; fi
+#   Dieu do CHI dung khi co /usr/share/config.site tren may build, va day
+#   la mot GOI Y cua nha dong goi (xem tai lieu GNU Autoconf, muc
+#   "Site Defaults"), KHONG phai hanh vi mac dinh cua autoconf.
+#   Tren image Debian 12 cua ta khong co file do => sysconfdir giu nguyen
+#   ${prefix}/etc = /usr/etc.
+#
+#   Sua: TRUYEN TUONG MINH moi thu muc. Khong suy luan, khong doan.
+# -----------------------------------------------------------------------------
+echo "Chay ./configure ..."
+echo "  --enable-fhs --prefix=/usr --sysconfdir=/etc --datadir=/usr/share"
+echo "  --localstatedir=/var"
 echo "  --with-domjudge-user=domjudge --with-webserver-group=www-data"
 if ! ./configure \
         --enable-fhs \
         --prefix=/usr \
+        --sysconfdir=/etc \
+        --datadir=/usr/share \
+        --localstatedir=/var \
         --with-domjudge-user=domjudge \
         --with-webserver-group=www-data \
         >/tmp/lcoj-configure.log 2>&1; then
@@ -574,6 +597,48 @@ if ! ./configure \
     exit 1
 fi
 tail -5 /tmp/lcoj-configure.log
+
+# -----------------------------------------------------------------------------
+# XAC MINH DUONG DAN THAT SU - khong suy luan tu prefix.
+#
+# configure in ra cac gia tri no da chon. Ta DOC chung ra va doi chieu voi
+# cac hang so ma script dung (DJ_VERSION_ETC, WEBAPP_DIR). Neu lech thi
+# DUNG NGAY tai day, kem huong dan cu the, thay vi de chet o buoc sau voi
+# thong diep "thieu /etc/domjudge" kho hieu.
+# -----------------------------------------------------------------------------
+echo "--- Doi chieu duong dan configure da chon voi gia tri script dung ---"
+
+# paths.mk la noi configure ghi cac bien duong dan (make doc file nay).
+PATHS_MK="${SRC_DIR}/paths.mk"
+CFG_ETCDIR=""
+CFG_WEBAPPDIR=""
+if [ -f "$PATHS_MK" ]; then
+    CFG_ETCDIR=$(sed -n 's/^domserver_etcdir[[:space:]]*=[[:space:]]*//p' "$PATHS_MK" | head -1)
+    CFG_WEBAPPDIR=$(sed -n 's/^domserver_webappdir[[:space:]]*=[[:space:]]*//p' "$PATHS_MK" | head -1)
+fi
+
+echo "  configure: domserver_etcdir    = '${CFG_ETCDIR:-<khong doc duoc>}'"
+echo "  script   : DJ_VERSION_ETC      = '${DJ_VERSION_ETC}'"
+echo "  configure: domserver_webappdir = '${CFG_WEBAPPDIR:-<khong doc duoc>}'"
+echo "  script   : WEBAPP_DIR          = '${WEBAPP_DIR}'"
+
+# Chi khang dinh khi doc duoc. Neu khong doc duoc paths.mk thi bo qua va
+# de buoc 4.4 kiem tra bang su ton tai cua file that.
+if [ -n "$CFG_ETCDIR" ] && [ "$CFG_ETCDIR" != "$DJ_VERSION_ETC" ]; then
+    echo "LOI: configure chon etcdir='${CFG_ETCDIR}' nhung script dung '${DJ_VERSION_ETC}'." >&2
+    echo "     Sua: them --sysconfdir= vao lenh configure cho khop." >&2
+    exit 1
+fi
+if [ -n "$CFG_WEBAPPDIR" ] && [ "$CFG_WEBAPPDIR" != "$WEBAPP_DIR" ]; then
+    echo "LOI: configure chon webappdir='${CFG_WEBAPPDIR}' nhung script dung '${WEBAPP_DIR}'." >&2
+    echo "     Sua: them --datadir= vao lenh configure cho khop." >&2
+    exit 1
+fi
+if [ -z "$CFG_ETCDIR" ]; then
+    echo "  (khong doc duoc ${PATHS_MK} - bo qua doi chieu, se kiem tra file that o 4.4)"
+else
+    echo "  [OK] duong dan configure khop voi script"
+fi
 
 # In ra cac duong dan configure da chon - de doc log la biet ngay neu
 # sau nay prefix/etcdir bi lech, khong phai doan.
