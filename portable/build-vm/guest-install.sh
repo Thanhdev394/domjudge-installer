@@ -58,16 +58,18 @@ save_log_now() {
 }
 
 # (1) ERR trap: in ra DUNG dong va DUNG lenh da that bai.
-log_report_error() {
-    local rc=$?
-    echo "[ERROR] guest-install.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2
-    echo "[ERROR] exit code: $rc" >&2
-    save_log_now
-    if [ -s /root/lcoj-guest-install.log ]; then
-        echo "[ERROR] da luu log sang /root/lcoj-guest-install.log ($(wc -l < /root/lcoj-guest-install.log) dong)" >&2
-    fi
-}
-trap log_report_error ERR
+#
+# ⚠ PHAI VIET INLINE, KHONG DUOC GOI HAM.
+#
+#   Khi `trap HAM ERR`, ben trong HAM thi $LINENO tro ve DONG TRONG HAM
+#   (noi viet cau echo), khong phai dong lenh da that bai. Da kiem chung:
+#       trap ham    -> LINENO=4  (dong dinh nghia ham)   <-- SAI
+#       trap inline -> LINENO=5  (dong lenh that bai)    <-- DUNG
+#
+#   Thong bao "that bai tai dong N" ma N sai thi vo dung - va ta da doc
+#   nhieu log cu voi so dong sai. Vi vay phan in thong bao de inline, chi
+#   goi save_log_now (khong can $LINENO) ben trong.
+trap 'rc=$?; echo "[ERROR] guest-install.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2; echo "[ERROR] exit code: $rc" >&2; save_log_now; if [ -s /root/lcoj-guest-install.log ]; then echo "[ERROR] da luu log sang /root/lcoj-guest-install.log ($(wc -l < /root/lcoj-guest-install.log) dong)" >&2; fi' ERR
 
 # (2) EXIT trap: chay voi MOI duong thoat.
 #
@@ -1606,8 +1608,37 @@ for b in judgedaemon runguard create_cgroups; do
     echo "  [OK] ${JUDGE_BINDIR}/${b}"
 done
 
-sed "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
-    "${JUDGE_SRC}/create-cgroups.service.in" \
+# ---- Chon nguon cho unit file ----
+#
+# `make judgehost` (judge/Makefile, SUBST_FILES) SINH RA:
+#     create-cgroups.service            <- da configure, KHONG con placeholder
+#     domjudge-judgedaemon@.service     <- da configure
+# tu cac file .in tuong ung.
+#
+# Vay co san file da configure. Nhung truoc day ta lai doc .in GOC va tu sed
+# - mong manh: chi can tarball/ban source khong con file .in (hoac doi ten)
+# la `sed` fail ngay, va duoi `set -e` script chet KHONG co thong bao ro rang.
+#
+# SUA: uu tien file DA CONFIGURE do make sinh; chi khi no khong ton tai moi
+# quay ve .in va tu thay placeholder.
+pick_unit_src() {
+    # $1 = ten goc (khong .in)
+    if [ -f "${JUDGE_SRC}/$1" ]; then
+        echo "${JUDGE_SRC}/$1"
+    elif [ -f "${JUDGE_SRC}/$1.in" ]; then
+        echo "${JUDGE_SRC}/$1.in"
+    else
+        return 1
+    fi
+}
+
+CG_SRC=$(pick_unit_src create-cgroups.service) || {
+    echo "LOI: khong tim thay create-cgroups.service (hoac .in) trong $JUDGE_SRC" >&2
+    ls -1 "$JUDGE_SRC" 2>/dev/null | sed 's/^/     /' >&2 || true
+    exit 1
+}
+# Neu la file da configure thi khong con placeholder -> sed vo hai (khong khop).
+sed "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" "$CG_SRC" \
     > /etc/systemd/system/create-cgroups.service
 
 # Substitution cho domjudge-judgedaemon@.service.
@@ -1631,11 +1662,17 @@ sed "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
 # SUA: thay du ca bon placeholder nhu upstream.
 # RUNUSER tren Debian 12 = "domjudge" (user ma DOMjudge chay judgedaemon).
 # RUNGROUP = "nogroup" (khop gid=65534 cua domjudge-run-* trong log).
+JD_SRC=$(pick_unit_src 'domjudge-judgedaemon@.service') || {
+    echo "LOI: khong tim thay domjudge-judgedaemon@.service (hoac .in) trong $JUDGE_SRC" >&2
+    ls -1 "$JUDGE_SRC" 2>/dev/null | sed 's/^/     /' >&2 || true
+    exit 1
+}
+# 4 phep thay: neu nguon da la file configure thi chung khong khop -> vo hai.
 sed -e "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
     -e 's|@DOMJUDGE_USER@|domjudge|g' \
     -e 's|@RUNUSER@|domjudge|g' \
     -e 's|@RUNGROUP@|nogroup|g' \
-    "${JUDGE_SRC}/domjudge-judgedaemon@.service.in" \
+    "$JD_SRC" \
     > /etc/systemd/system/domjudge-judgedaemon@.service
 
 # Khang dinh: KHONG con placeholder nao trong file vua sinh. Dat ngay sau
