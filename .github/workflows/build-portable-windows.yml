@@ -1,0 +1,450 @@
+# =============================================================================
+#  LCOJ - Dong goi giai phap thi C++ portable cho Windows (Zero-Install)
+# =============================================================================
+#  Kich hoat: thu cong (Actions > build portable windows > Run workflow)
+#
+#  MOT job duy nhat tren ubuntu-latest: khong can Windows runner, khong can
+#  bien dich bat cu thu gi (Zero-Compile).
+#
+#  Cac buoc:
+#    1. Kiem tra cu phap: PowerShell (tree-sitter + PSScriptAnalyzer), Batch,
+#       Bash (shellcheck), YAML/XML/plist.
+#    2. Tai QEMU portable cho Windows x64.
+#    3. Build may ao Debian 12 + DOMjudge + custom-ui + exam-client
+#       bang libguestfs (user-mode, khong can quyen root dac biet).
+#    4. Dong goi LCOJ-Portable-Windows.zip.
+#    5. Upload artifact (va tao GitHub Release neu chon).
+# =============================================================================
+name: build portable windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      domjudge_version:
+        description: 'Phien ban DOMjudge'
+        required: true
+        default: '9.0.2'
+        type: string
+      disk_size:
+        description: 'Kich thuoc dia may ao (toi thieu 16G; 20G du cho ~500 bai thi)'
+        required: true
+        default: '20G'
+        type: string
+      create_release:
+        description: 'Tao GitHub Release voi ket qua? (yes/no)'
+        required: true
+        default: 'no'
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+      release_tag:
+        description: 'Tag cho Release (de trong = lcoj-portable-<run_number>)'
+        required: false
+        default: ''
+        type: string
+
+# Chi cho phep mot lan chay dong thoi (tranh tranh chap cache va release)
+concurrency:
+  group: lcoj-portable-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  DOMJUDGE_VERSION: ${{ inputs.domjudge_version }}
+  DISK_SIZE: ${{ inputs.disk_size }}
+  QEMU_PORTABLE_TAG: qemu-v11.1.4
+  QEMU_ZIP: qemu-portable-win-x64-UCRT64-11.1.4.zip
+  ARTIFACT_NAME: LCOJ-Portable-Windows
+
+jobs:
+  build:
+    name: Build LCOJ Portable Windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      # ---------------------------------------------------------------------
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Thong tin moi truong
+        run: |
+          echo "DOMJUDGE_VERSION=${DOMJUDGE_VERSION}"
+          echo "DISK_SIZE=${DISK_SIZE}"
+          echo "RAM:"; free -h
+          echo "DISK:"; df -h /
+          echo "CPU:"; nproc
+          echo "KVM:"; ls -l /dev/kvm 2>/dev/null || echo "khong co /dev/kvm (dung TCG)"
+
+      # ---------------------------------------------------------------------
+      #  1. CONG CU KIEM TRA + BUILD
+      # ---------------------------------------------------------------------
+      - name: Cai goi he thong
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-utils libguestfs-tools \
+            zip unzip rsync \
+            python3-yaml python3-venv xmlstarlet \
+            shellcheck \
+            cabextract
+
+      # tree-sitter-powershell: kiem tra cu phap .ps1 ngay tren Linux
+      - name: Cai tree-sitter-powershell
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/psenv
+          /tmp/psenv/bin/pip install --quiet --disable-pip-version-check \
+            tree-sitter tree-sitter-powershell
+          /tmp/psenv/bin/python -c "import tree_sitter_powershell, tree_sitter; print('tree-sitter OK')"
+          # Dua vao PATH de cac buoc sau dung it nhat interpreter nay
+          echo "/tmp/psenv/bin" >> "$GITHUB_PATH"
+
+      # PSScriptAnalyzer: parser PowerShell that (khong can chay script)
+      - name: Cai PowerShell + PSScriptAnalyzer
+        run: |
+          set -euo pipefail
+          # Moi ubuntu-latest da co san pwsh; neu khong thi cai tu goi Microsoft
+          if ! command -v pwsh >/dev/null 2>&1; then
+            source /etc/os-release
+            wget -q "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb" -O /tmp/ms.deb
+            sudo dpkg -i /tmp/ms.deb
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq powershell
+          fi
+          pwsh --version
+          pwsh -NoLogo -NoProfile -Command "Set-PSRepository -Name PSGallery -InstallationPolicy Trusted; Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber; (Get-Module -ListAvailable PSScriptAnalyzer).Version"
+
+      # ---------------------------------------------------------------------
+      #  2. KIEM TRA CU PHAP (fail som, truoc khi build may ao)
+      # ---------------------------------------------------------------------
+      - name: Kiem tra YAML workflow
+        run: |
+          python3 tools/check-yaml.py
+
+      - name: Kiem tra cu phap PowerShell (parser PSScriptAnalyzer)
+        run: |
+          set -euo pipefail
+          rc=0
+          for f in exam-client/*.ps1; do
+            echo "===== $f ====="
+            pwsh -NoLogo -NoProfile -Command "
+              \$ErrorActionPreference = 'Stop'
+              \$tokens = \$null; \$errors = \$null
+              \$ast = [System.Management.Automation.Language.Parser]::ParseFile('$PWD/$f', [ref]\$tokens, [ref]\$errors)
+              if (\$errors.Count -gt 0) {
+                  \$errors | ForEach-Object { Write-Host ('  PARSE ERROR: ' + \$_.Extent.StartLineNumber + ': ' + \$_.Message) }
+                  exit 1
+              }
+              Write-Host ('  [PASS] parser OK, ' + \$tokens.Count + ' token')
+              \$res = Invoke-ScriptAnalyzer -Path '$PWD/$f' -Severity Error -ErrorAction SilentlyContinue
+              if (\$res) {
+                  \$res | ForEach-Object { Write-Host ('  LINT: ' + \$_.Line + ': ' + \$_.Message) }
+                  Write-Host '  (chi canh bao - khong fail build)'
+              }
+            " || rc=1
+          done
+          exit $rc
+
+      - name: Kiem tra khoi C# nhung trong Add-Type
+        run: |
+          set -euo pipefail
+          for f in exam-client/*.ps1; do
+            python3 tools/check-powershell.py "$f"
+          done
+
+      - name: Kiem tra cu phap Batch (caret cuoi dong)
+        run: |
+          python3 tools/check-batch.py exam-client/*.bat portable/teacher/*.bat
+
+      - name: Kiem tra Bash (shellcheck)
+        run: |
+          shellcheck -S warning -f gcc portable/build-vm/*.sh
+          echo "[PASS] shellcheck"
+
+      - name: Kiem tra bash -n
+        run: |
+          for f in portable/build-vm/*.sh; do
+            bash -n "$f" && echo "[PASS] bash -n $f"
+          done
+
+      - name: Kiem tra plist SEB
+        run: |
+          python3 tools/check-seb.py
+
+      - name: Kiem tra encoding (BOM / CRLF / UTF-8)
+        run: |
+          python3 tools/check-encoding.py
+
+      # ---------------------------------------------------------------------
+      #  3. TAI QEMU PORTABLE CHO WINDOWS
+      # ---------------------------------------------------------------------
+      - name: Tai QEMU portable cho Windows x64
+        run: |
+          set -euo pipefail
+          mkdir -p staging/qemu
+          URL="https://github.com/jzombie/lab-qemu-portable/releases/download/${QEMU_PORTABLE_TAG}/${QEMU_ZIP}"
+          echo "Tai $URL"
+          curl -fSL --retry 3 --retry-delay 5 -o /tmp/qemu.zip "$URL"
+          curl -fSL --retry 3 --retry-delay 5 \
+            -o /tmp/qemu-SHA256SUMS.txt \
+            "https://github.com/jzombie/lab-qemu-portable/releases/download/${QEMU_PORTABLE_TAG}/SHA256SUMS.txt"
+
+          # Xac minh checksum neu co trong file
+          if grep -F "$QEMU_ZIP" /tmp/qemu-SHA256SUMS.txt > /tmp/expected.txt; then
+            ( cd /tmp && sha256sum -c /tmp/expected.txt )
+          else
+            echo "CANH BAO: khong thay $QEMU_ZIP trong SHA256SUMS.txt"
+          fi
+
+          unzip -q /tmp/qemu.zip -d /tmp/qemu-extract
+          # Goi co the co 1 thu muc con hoac giai nen truc tiep
+          if [ -f /tmp/qemu-extract/qemu-system-x86_64.exe ]; then
+            cp -a /tmp/qemu-extract/. staging/qemu/
+          else
+            SRC="$(find /tmp/qemu-extract -name qemu-system-x86_64.exe -printf '%h\n' | head -1)"
+            cp -a "$SRC/." staging/qemu/
+          fi
+
+          echo "Noi dung qemu/:"
+          find staging/qemu -maxdepth 1 -type f | head -30
+          du -sh staging/qemu
+          test -f staging/qemu/qemu-system-x86_64.exe
+          test -d staging/qemu/share
+
+      # ---------------------------------------------------------------------
+      #  4. BUILD MAY AO
+      # ---------------------------------------------------------------------
+      - name: Build may ao DOMjudge
+        env:
+          LIBGUESTFS_BACKEND: direct
+          LIBGUESTFS_MEMSIZE: '3072'
+        run: |
+          set -euo pipefail
+          chmod +x portable/build-vm/*.sh
+          mkdir -p staging
+          ./portable/build-vm/build-domjudge-vm.sh \
+            --out staging/lcoj-domjudge.qcow2 \
+            --exam-client exam-client \
+            --custom-ui custom-ui
+
+      - name: Kiem tra image ket qua
+        run: |
+          set -euo pipefail
+          qemu-img info staging/lcoj-domjudge.qcow2
+          # Image phai > 500 MB (co DOMjudge + chroot ben trong)
+          SIZE=$(stat -c %s staging/lcoj-domjudge.qcow2)
+          echo "Kich thuoc: $SIZE bytes"
+          if [ "$SIZE" -lt 500000000 ]; then
+            echo "[FAIL] image qua nho, co the build that bai"
+            exit 1
+          fi
+          echo "[PASS] image hop le"
+
+      - name: Kiem tra image bang virt-ls (doc file quan trong)
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -euo pipefail
+          virt-ls -a staging/lcoj-domjudge.qcow2 /usr/share/domjudge/webapp/public/client/ || true
+          virt-cat -a staging/lcoj-domjudge.qcow2 \
+            /usr/share/domjudge/webapp/public/client/index.html > /tmp/client-index.html || true
+          if [ -s /tmp/client-index.html ]; then
+            echo "[PASS] trong image co /client/index.html"
+            head -5 /tmp/client-index.html
+          else
+            echo "[CANH BAO] khong doc duoc /client/index.html trong image"
+          fi
+
+      # ---------------------------------------------------------------------
+      #  5. DONG GOI
+      # ---------------------------------------------------------------------
+      - name: Sao chep file dieu khien cua giao vien
+        run: |
+          set -euo pipefail
+          cp portable/teacher/1_MO_PHONG_THI.bat staging/
+          cp portable/teacher/2_TAT_PHONG_THI.bat staging/
+          cp portable/teacher/HUONG_DAN_GIAO_VIEN.txt staging/
+          cp portable/teacher/README.txt staging/
+          cp -a exam-client staging/exam-client
+          find staging -maxdepth 2 -type f | head -40
+
+      - name: Tao LCOJ-Client.zip cho hoc sinh
+        run: |
+          set -euo pipefail
+          ( cd exam-client && zip -r -q -X ../LCOJ-Client.zip . )
+          ls -l LCOJ-Client.zip
+          unzip -l LCOJ-Client.zip
+
+      - name: Tao LCOJ-Portable-Windows.zip
+        run: |
+          set -euo pipefail
+          # Zip NOI DUNG cua staging/ chu khong phai ca thu muc staging/,
+          # de khi giai nen nguoi dung thay truc tiep qemu/, *.bat, *.qcow2...
+          # -X : khong luu thuoc tinh may (extended attributes)
+          ( cd staging && zip -r -q -X "../LCOJ-Portable-Windows.zip" . )
+
+          # ==== KIEM TRA GOI: neu sai cau truc thi fail ngay tai day ====
+          python3 - <<'PYCHECK'
+          import sys, zipfile
+
+          ZIP = "LCOJ-Portable-Windows.zip"
+          BIN = "lcoj-domjudge.qcow2"
+          MIN_IMAGE_BYTES = 500_000_000
+
+          zf = zipfile.ZipFile(ZIP)
+          infos = {i.filename: i for i in zf.infolist()}
+          names = set(infos)
+
+          problems = []
+
+          # 1. Khong duoc co tien to staging/
+          if any(n.startswith("staging/") for n in names):
+              problems.append("zip chua tien to 'staging/' (giai nen se bi long)")
+
+          # 2. Cac file bat buoc phai o GOC
+          required_top = [
+              "1_MO_PHONG_THI.bat",
+              "2_TAT_PHONG_THI.bat",
+              "HUONG_DAN_GIAO_VIEN.txt",
+              "lcoj-domjudge.qcow2",
+          ]
+          for name in required_top:
+              if name not in names:
+                  problems.append("thieu file o goc: " + name)
+
+          # 3. QEMU: phai co .exe va it nhat 1 file .dll va share/
+          if "qemu/qemu-system-x86_64.exe" not in names:
+              problems.append("thieu qemu/qemu-system-x86_64.exe")
+          dlls = [n for n in names if n.lower().startswith("qemu/") and n.lower().endswith(".dll")]
+          if not dlls:
+              problems.append("qemu/ khong co file .dll nao (goi QEMU bi thieu)")
+          firmwares = [n for n in names if n.startswith("qemu/share/")]
+          if not firmwares:
+              problems.append("qemu/share/ khong co firmware (QEMU se khong boot duoc)")
+
+          # 4. Image phai du lon
+          if BIN in infos:
+              size = infos[BIN].file_size
+              if size < MIN_IMAGE_BYTES:
+                  problems.append("may ao chi " + str(size) + " byte (qua nho)")
+
+          # 5. Bo cai hoc sinh phai co du 3 file chinh
+          for name in [
+              "exam-client/1_VAO_PHONG_THI.bat",
+              "exam-client/lcoj-lockdown.ps1",
+              "exam-client/2_THOAT_PHONG_THI.bat",
+          ]:
+              if name not in names:
+                  problems.append("thieu " + name)
+
+          # 6. Neu da co san LCOJ-Client.zip o goc thi cung phai hop le
+          if "exam-client/LCOJ-Client.zip" in names:
+              data = zf.read("exam-client/LCOJ-Client.zip")
+              import io
+              inner = zipfile.ZipFile(io.BytesIO(data)).namelist()
+              if "1_VAO_PHONG_THI.bat" not in inner:
+                  problems.append("LCOJ-Client.zip ben trong khong hop le")
+
+          print("Tong so entry:", len(names))
+          print("DLL trong qemu/:", len(dlls))
+          print("Firmware trong qemu/share/:", len(firmwares))
+          if BIN in infos:
+              print("Kich thuoc image:", infos[BIN].file_size)
+          for n in sorted(names)[:25]:
+              print("  ", n)
+
+          if problems:
+              print("")
+              print("[FAIL] goi zip khong hop le:")
+              for p in problems:
+                  print("   -", p)
+              sys.exit(1)
+
+          print("")
+          print("[PASS] LCOJ-Portable-Windows.zip dung cau truc")
+          PYCHECK
+
+          ls -lh LCOJ-Portable-Windows.zip
+
+      - name: Tao checksum
+        run: |
+          sha256sum LCOJ-Portable-Windows.zip LCOJ-Client.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      # ---------------------------------------------------------------------
+      #  6. UPLOAD
+      # ---------------------------------------------------------------------
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: |
+            LCOJ-Portable-Windows.zip
+            LCOJ-Client.zip
+            SHA256SUMS.txt
+          retention-days: 30
+          compression-level: 1
+          if-no-files-found: error
+
+      - name: Tao GitHub Release
+        if: ${{ inputs.create_release == 'yes' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG="${TAG_INPUT}"
+          if [ -z "$TAG" ]; then
+            TAG="lcoj-portable-${{ github.run_number }}"
+          fi
+          echo "Tao release tag=$TAG"
+          # Ghi chu release ra file rieng de khong phai long chuoi nhieu dong
+          # trong YAML (rat de sai thut le).
+          {
+            echo "Bo thi lap trinh C++ portable cho Windows."
+            echo ""
+            echo "**LCOJ-Portable-Windows.zip** - goi day du cho may thay"
+            echo "(QEMU + may ao DOMjudge + bo cai hoc sinh + huong dan)"
+            echo ""
+            echo "**LCOJ-Client.zip** - chi bo cai cho may hoc sinh"
+            echo ""
+            echo "- Giai nen, doc HUONG_DAN_GIAO_VIEN.txt truoc khi dung"
+            echo "- DOMjudge ${DOMJUDGE_VERSION} tren Debian 12"
+            echo "- Tai khoan admin: admin / lcoj2026"
+          } > /tmp/release-notes.md
+
+          gh release create "$TAG" \
+            LCOJ-Portable-Windows.zip \
+            LCOJ-Client.zip \
+            SHA256SUMS.txt \
+            --title "LCOJ Portable Windows ($TAG)" \
+            --notes-file /tmp/release-notes.md
+
+      - name: Tom tat ket qua
+        if: always()
+        run: |
+          {
+            echo "### LCOJ Portable Windows"
+            echo ""
+            echo "| Muc | Gia tri |"
+            echo "| --- | --- |"
+            echo "| DOMjudge | ${DOMJUDGE_VERSION} |"
+            echo "| Kich thuoc dia | ${DISK_SIZE} |"
+            echo "| Xem artifact | Actions > run nay > muc Artifacts |"
+            if [ -f LCOJ-Portable-Windows.zip ]; then
+              echo "| LCOJ-Portable-Windows.zip | $(du -h LCOJ-Portable-Windows.zip | cut -f1) |"
+            fi
+            if [ -f LCOJ-Client.zip ]; then
+              echo "| LCOJ-Client.zip | $(du -h LCOJ-Client.zip | cut -f1) |"
+            fi
+            if [ -f SHA256SUMS.txt ]; then
+              echo ""
+              echo '```'
+              cat SHA256SUMS.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

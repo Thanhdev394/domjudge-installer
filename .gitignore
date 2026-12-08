@@ -56,3 +56,23 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+
+# ============================================================================
+#  Goi portable cho Windows
+# ============================================================================
+
+# Ket qua build cua GitHub Actions / chay tay
+staging/
+LCOJ-Client.zip
+LCOJ-Portable-Windows.zip
+lcoj-domjudge.qcow2
+*.qcow2
+
+# Trang thai QEMU khi chay tren may thay
+.qemu.pid
+.qemu-accel.txt
+qemu-console.log
+qemu/
+
+# PSScriptAnalyzer / tar tam
+PSScriptAnalyzerSettings.psd1
