@@ -274,7 +274,22 @@ ip -brief a 2>/dev/null | sed 's/^/  /' || true
 # -----------------------------------------------------------------------------
 step "2. Cai goi he thong"
 
-apt-get update -y -o Dpkg::Use-Pty=0
+# `apt-get update` co the fail tam thoi (mang chua san sang, mirror cham).
+# Buoc 1 da cho mang, nhung van nen retry vai lan truoc khi bo cuoc: mot lan
+# DNS treo khong dang lam hong ca build 40 phut.
+APT_UPDATE_OK=0
+for i in 1 2 3; do
+    if apt-get update -y -o Dpkg::Use-Pty=0; then
+        APT_UPDATE_OK=1
+        break
+    fi
+    echo "CANH BAO: apt-get update that bai (lan ${i}/3), thu lai sau 10s..." >&2
+    sleep 10
+done
+if [ "$APT_UPDATE_OK" -ne 1 ]; then
+    echo "LOI: apt-get update that bai 3 lan lien tiep - khong the cai goi." >&2
+    exit 1
+fi
 
 # --no-install-recommends: image nho hon, it goi rac hon.
 # libcgroup2 (khong phai libcgroup1 - goi do khong ton tai tren bookworm).
@@ -365,8 +380,17 @@ collation-server         = utf8mb4_unicode_ci
 sql_mode                 = STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
 EOF
 
-systemctl enable mariadb
-systemctl restart mariadb
+# Boc if: duoi `set -e`, mot lenh systemctl fail se lam chet script. Ket qua
+# that su duoc kiem chung ngay ben duoi bang vong ping mariadb-admin.
+if ! systemctl enable mariadb; then
+    echo "CANH BAO: 'systemctl enable mariadb' that bai." >&2
+fi
+if ! systemctl restart mariadb; then
+    echo "LOI: 'systemctl restart mariadb' that bai." >&2
+    systemctl status mariadb --no-pager -l 2>&1 | tail -40 >&2 || true
+    journalctl -u mariadb --no-pager -n 60 >&2 || true
+    exit 1
+fi
 
 # Cho MariaDB san sang - day la systemd THAT, nen service se that su chay.
 MARIADB_READY=0
@@ -1133,8 +1157,16 @@ mkdir -p /var/log
 
 # ---- 6.5 Khoi dong ----
 # systemd THAT -> enable + restart chay that su.
-systemctl enable "php${PHP_VER}-fpm"
-systemctl restart "php${PHP_VER}-fpm"
+# Boc if: duoi `set -e` mot lenh systemctl fail se lam chet script.
+# Ket qua that su duoc kiem chung bang vong doi is-active ngay ben duoi.
+if ! systemctl enable "php${PHP_VER}-fpm"; then
+    echo "CANH BAO: 'systemctl enable php${PHP_VER}-fpm' that bai." >&2
+fi
+if ! systemctl restart "php${PHP_VER}-fpm"; then
+    echo "LOI: 'systemctl restart php${PHP_VER}-fpm' that bai." >&2
+    systemctl status "php${PHP_VER}-fpm" --no-pager -l 2>&1 | tail -40 >&2 || true
+    exit 1
+fi
 
 FPM_OK=0
 for i in $(seq 1 30); do
@@ -1170,8 +1202,14 @@ if ! nginx -t >/tmp/lcoj-nginx-test.log 2>&1; then
 fi
 tail -3 /tmp/lcoj-nginx-test.log
 
-systemctl enable nginx
-systemctl restart nginx
+if ! systemctl enable nginx; then
+    echo "CANH BAO: 'systemctl enable nginx' that bai." >&2
+fi
+if ! systemctl restart nginx; then
+    echo "LOI: 'systemctl restart nginx' that bai." >&2
+    systemctl status nginx --no-pager -l 2>&1 | tail -40 >&2 || true
+    exit 1
+fi
 
 NGINX_OK=0
 for i in $(seq 1 30); do
@@ -1597,14 +1635,25 @@ grep -E 'ExecStart|WantedBy' /etc/systemd/system/create-cgroups.service | sed 's
 echo "--- domjudge-judgedaemon@.service ---"
 grep -E 'ExecStart|^User=|WantedBy' /etc/systemd/system/domjudge-judgedaemon@.service | sed 's/^/  /'
 
-systemctl daemon-reload
+# ⚠ Duoi `set -e` (dong 25), BAT KY lenh nao tra khac 0 deu lam chet script.
+# `systemctl` co the fail vi nhieu ly do chinh dang (unit loi, dbus chua san,
+# instance khong hop le...). Vi vay moi lenh systemctl phai duoc boc `if` hoac
+# noi `|| true`; roi tu kiem chung ket qua bang buoc kiem tra rieng ben duoi.
+if ! systemctl daemon-reload; then
+    echo "CANH BAO: systemctl daemon-reload that bai." >&2
+fi
 
 # create-cgroups.service: Type=oneshot, RemainAfterExit=true.
 # 'enable' tao symlink cho lan boot sau; 'start' chay ngay bay gio de cac
 # cgroup ton tai truoc khi judgedaemon can.
-systemctl enable create-cgroups.service
-systemctl enable domjudge-judgehost.target
-systemctl enable domjudge-judgedaemon@0.service
+for u in create-cgroups.service domjudge-judgehost.target \
+         domjudge-judgedaemon@0.service; do
+    if systemctl enable "$u"; then
+        echo "[OK] enable $u"
+    else
+        echo "CANH BAO: 'systemctl enable $u' that bai." >&2
+    fi
+done
 
 # enable la mot chuyen; kiem tra symlink THAT SU duoc tao.
 JD_ENABLED=0
@@ -1626,10 +1675,36 @@ if [ "$JD_ENABLED" -ne 1 ]; then
     done
 fi
 
-systemctl start create-cgroups.service
+# ---- 8.4 Khoi dong create-cgroups.service - PHAI boc if ----
+#
+# ⚠ DAY LA LOI THAT SU DA GAY CHET BUILD.
+#
+# create_cgroups (judge/create_cgroups.in cua upstream) chay:
+#     if ! echo "+memory" >> /sys/fs/cgroup/cgroup.subtree_control; then
+#         cgroup_error_and_usage "Error: Cannot add +memory ..."   # exit 1
+#     fi
+# Kernel chi co memory controller khi boot voi cgroup_enable=memory.
+# Nhung tham so do moi duoc them vao /etc/default/grub o buoc 8.5 (NGAY SAU
+# day) va chi co hieu luc sau khi REBOOT - ma image dong lai ngay, khong reboot.
+# => Trong lan build nay, create_cgroups CHAC CHAN exit 1 khi cgroup v2.
+#
+# Voi `set -e`, mot lenh `systemctl start` khong boc if se lam CHET SCRIPT
+# ngay tai do (da kiem chung: exit=1, khong in duoc dong nao tiep theo).
+# => Buoc 8.5, 9, 10 khong bao gio chay, image khong duoc dong.
+#
+# SUA: boc if + || true. Day la buoc "tao cgroup NGAY BAY GIO de kiem tra",
+# khong phai dieu kien song con: khi VM boot lan sau, create-cgroups.service
+# se chay voi day du cgroup_enable=memory (da ghi o 8.5) va thanh cong.
+if ! systemctl start create-cgroups.service; then
+    echo "CANH BAO: create-cgroups.service khong start duoc ngay bay gio." >&2
+    echo "         Binh thuong khi cgroup_enable=memory chua co hieu luc" >&2
+    echo "         (moi them o buoc 8.5, can reboot). Lan boot sau se OK." >&2
+    systemctl status create-cgroups.service --no-pager -l 2>&1 | tail -20 >&2 || true
+fi
 
 if ! systemctl is-active --quiet create-cgroups.service; then
     echo "CANH BAO: create-cgroups.service khong o trang thai active." >&2
+    echo "         (chap nhan duoc - xem giai thich o tren)" >&2
     systemctl status create-cgroups.service --no-pager -l 2>&1 | tail -20 >&2 || true
 fi
 
@@ -1702,7 +1777,17 @@ fi
 step "9. Kiem tra API + web truoc khi dong image"
 
 echo "--- Tieu de trang chu ---"
-curl -fsS --max-time 10 http://localhost/ -o /tmp/lcoj-index.html
+# Boc if: `curl -fsS` tra khac 0 khi HTTP != 2xx. Duoi `set -e` mot lenh
+# curl tran se lam chet script NGAY TAI DAY ma khong in thong bao ro rang.
+# Day la buoc KIEM TRA truoc khi dong image: hong thi phai bao ro va dung,
+# khong phai chet lang le.
+if ! curl -fsS --max-time 10 http://localhost/ -o /tmp/lcoj-index.html; then
+    echo "LOI: khong lay duoc trang chu http://localhost/ (nginx/php-fpm?)." >&2
+    systemctl status nginx --no-pager -l 2>&1 | tail -30 >&2 || true
+    systemctl status "php${PHP_VER}-fpm" --no-pager -l 2>&1 | tail -30 >&2 || true
+    tail -40 /var/log/nginx/error.log 2>/dev/null >&2 || true
+    exit 1
+fi
 grep -o -i '<title>[^<]*</title>' /tmp/lcoj-index.html | head -3 || true
 if ! grep -qi 'domjudge\|lcoj' /tmp/lcoj-index.html; then
     echo "CANH BAO: trang chu khong giong DOMjudge." >&2
@@ -1730,10 +1815,21 @@ fi
 # -----------------------------------------------------------------------------
 step "10. Don dep de image nho"
 
-apt-get "${APT_OPTS[@]}" autoremove --purge
-apt-get -y -o Dpkg::Use-Pty=0 clean
-rm -rf /var/lib/apt/lists/*
-rm -rf /tmp/*
+# ⚠ DAY LA BUOC DON DEP, KHONG PHAI BUOC CAI DAT.
+#
+# Duoi `set -e`, mot lenh apt tran se lam chet script ngay tai day. Nhung luc
+# nay moi thu da cai xong, chi con don dep cho image nho. Mot loi don dep
+# (apt bi khoa, goi giu lai khong cho purge, ...) KHONG duoc phep lam mat
+# ca 40 phut build - va te hon la lam image khong duoc dong lai du da xong.
+# => tat ca deu || true, va in canh bao de van biet.
+if ! apt-get "${APT_OPTS[@]}" autoremove --purge; then
+    echo "CANH BAO: autoremove --purge that bai (bo qua, khong anh huong cai dat)." >&2
+fi
+if ! apt-get -y -o Dpkg::Use-Pty=0 clean; then
+    echo "CANH BAO: apt-get clean that bai (bo qua)." >&2
+fi
+rm -rf /var/lib/apt/lists/* || true
+rm -rf /tmp/* || true
 # Source VA tarball khong can trong base image: step 4 va step 8 da dung
 # xong. Tarball ~50 MB, neu de lai se nam trong base image VINH VIEN (bi
 # chep lai moi lan build portable).
