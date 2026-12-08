@@ -1,310 +1,194 @@
-# LCOJ — DOMjudge bằng Docker
+# LCOJ — Phòng thi lập trình C++ Portable cho Windows
 
-Bộ cài **DOMjudge** chạy hoàn toàn bằng **Docker Compose**, tối ưu cho:
+Giải pháp **Zero-Install, hoàn toàn offline** để tổ chức thi lập trình C++ trong
+phòng máy 100% Windows, máy học sinh dùng **tài khoản User thường (không có
+quyền Administrator)**.
 
-* 🖥️ **Windows + Docker Desktop (WSL2)** — cài đặt bằng một lệnh PowerShell.
-* 🎨 **Tuỳ biến giao diện LCOJ** — sửa file trên Windows, container thấy ngay.
-* 📦 **Mang đi thi offline** — đóng gói toàn bộ image, không cần Internet.
+Không cần cài Docker. Không cần Internet. Không cần biên dịch gì.
 
-> Bản cài thủ công cũ (Ubuntu/Linux trần, không Docker) được giữ nguyên trong
-> [`legacy-installer/`](legacy-installer/).
-
----
-
-## Mục lục
-
-1. [Yêu cầu](#1-yêu-cầu)
-2. [Cài đặt nhanh](#2-cài-đặt-nhanh)
-3. [Kiến trúc](#3-kiến-trúc)
-4. [Cấu trúc thư mục](#4-cấu-trúc-thư-mục)
-5. [Tuỳ biến giao diện LCOJ](#5-tuỳ-biến-giao-diện-lcoj)
-6. [Lệnh thường dùng](#6-lệnh-thường-dùng)
-7. [Đóng gói đi thi offline](#7-đóng-gói-đi-thi-offline)
-8. [Xử lý sự cố](#8-xử-lý-sự-cố)
-9. [Bảo mật & lưu ý khi thi](#9-bảo-mật--lưu-ý-khi-thi)
+| Thành phần | Chạy ở đâu | Cần gì |
+| --- | --- | --- |
+| Máy chủ DOMjudge (máy ảo Debian 12) | Máy thầy | QEMU portable + `lcoj-domjudge.qcow2` |
+| Bộ phong tỏa phòng thi (PowerShell) | Máy học sinh | Windows 10/11 + Edge + Dev-C++/Code::Blocks |
 
 ---
 
-## 1. Yêu cầu
+## 1. Tải bộ cài
 
-| Thứ cần | Ghi chú |
-| ------- | ------- |
-| Windows 10/11 64-bit | Bật **WSL2** (`wsl --install`) |
-| [Docker Desktop](https://www.docker.com/products/docker-desktop/) | Kèm `docker compose` v2 (có sẵn) |
-| RAM | Tối thiểu **8 GB**, khuyến nghị 16 GB |
-| Dung lượng trống | ~**6 GB** cho image + dữ liệu |
-| Internet | Chỉ cần ở lần cài đặt đầu tiên và khi đóng gói |
+Vào **Actions** → **build portable windows** → **Run workflow**, đợi khoảng
+30–60 phút, rồi tải artifact **LCOJ-Portable-Windows**.
 
-> Chạy trên Linux/macOS cũng được: chỉ cần thêm bind-mount
-> `/sys/fs/cgroup:/sys/fs/cgroup` cho `judgehost` (đã ghi chú trong file compose).
+```
+LCOJ-Portable-Windows.zip
+├── 1_MO_PHONG_THI.bat           ← máy thầy: mở phòng thi
+├── 2_TAT_PHONG_THI.bat          ← máy thầy: tắt phòng thi an toàn
+├── HUONG_DAN_GIAO_VIEN.txt      ← đọc file này trước
+├── lcoj-domjudge.qcow2          ← máy ảo DOMjudge (dữ liệu bài thi)
+├── qemu/                        ← QEMU portable cho Windows x64
+└── exam-client/                 ← bộ cài cho máy học sinh
+    ├── 1_VAO_PHONG_THI.bat
+    ├── lcoj-lockdown.ps1
+    ├── 2_THOAT_PHONG_THI.bat
+    ├── LCOJ-Contest.seb
+    └── README.md
+```
 
 ---
 
-## 2. Cài đặt nhanh
+## 2. Dùng trong 4 bước
 
-```powershell
-git clone <repo-nay> lcoj-domjudge
-cd lcoj-domjudge
-powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```text
+1. Giải nén ra ổ cứng, ví dụ  C:\LCOJ\
+      (đường dẫn ngắn, không dấu)
+
+2. Máy thầy: nhấp đúp  1_MO_PHONG_THI.bat
+      → đợi "PHONG THI DA SAN SANG" (~20-60 giây)
+      → trình duyệt tự mở http://localhost:8080/
+
+3. Máy thầy: chạy  ipconfig  để lấy IPv4, ví dụ 192.168.1.100
+   Máy học sinh: mở trình duyệt, tải
+      http://192.168.1.100:8080/client/LCOJ-Client.zip
+      → giải nén → nhấp đúp  1_VAO_PHONG_THI.bat
+      → nhập Họ tên/SBD + IP máy thầy
+
+4. Hết giờ:
+      → máy học sinh: nút [Thoát (Giám thị)] + mật khẩu  lcoj2026
+      → máy thầy: nhấp đúp  2_TAT_PHONG_THI.bat  (đợi "DA TAT AN TOAN")
 ```
 
-Script `setup.ps1` tự động:
-
-1. **Bật `mariadb` + `domserver`** ở chế độ "chưa gắn giao diện"
-   (`docker-compose.init.yml`) — đợi database + web server sẵn sàng.
-2. **`docker cp`** bộ giao diện gốc (`templates/`, `public/`) từ container ra
-   **`./custom-ui/`** trên Windows.
-3. **Bật đủ 3 service** bằng `docker-compose.yml` với bind-mount giao diện.
-4. **In mật khẩu `admin`** từ `initial_admin_password.secret`.
-
-Xong, mở <http://localhost:8080>, đăng nhập:
-
-```
-Tài khoản : admin
-Mật khẩu  : (script in ra ở cuối, dạng "Mật khẩu : xxxxxxxx")
-```
-
-Các tuỳ chọn hữu ích:
-
-| Lệnh | Ý nghĩa |
-| ---- | ------- |
-| `.\setup.ps1` | Cài lần đầu (an toàn, không ghi đè giao diện đã sửa) |
-| `.\setup.ps1 -SkipExtract` | `custom-ui/` đã có sẵn (ví dụ clone từ Git) — chỉ bật hệ thống |
-| `.\setup.ps1 -Force` | Chép lại giao diện gốc từ container (ghi đè) |
-| `.\setup.ps1 -Fresh` | Xoá database + mật khẩu, cài lại từ đầu |
-| `.\setup.ps1 -TimeoutMinutes 30` | Tăng thời gian chờ trên máy chậm |
+> **Không tắt máy thầy bằng nút nguồn khi phòng thi đang chạy.** Luôn dùng
+> `2_TAT_PHONG_THI.bat` để MariaDB đóng sạch.
 
 ---
 
-## 3. Kiến trúc
+## 3. Bộ phong tỏa phòng thi làm gì
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│  Docker Desktop (WSL2)                                      │
-│                                                             │
-│  ┌───────────────┐   ┌────────────────┐   ┌──────────────┐  │
-│  │   mariadb     │◄──│   domserver    │◄──│  judgehost   │  │
-│  │  mariadb:10.11│   │ domjudge/      │   │ domjudge/    │  │
-│  │               │   │ domserver      │   │ judgehost    │  │
-│  │ lcoj-mariadb- │   │  (nginx + php) │   │ (privileged) │  │
-│  │ data          │   │       :8080 ───┼───┼──► localhost │  │
-│  └───────────────┘   └────────┬───────┘   └──────────────┘  │
-│                               │                             │
-└───────────────────────────────┼─────────────────────────────┘
-                                │  bind-mount
-                    ┌───────────▼─────────────┐
-                    │  ./custom-ui/           │
-                    │   ├─ templates/ (*.twig)│  ← giao diện LCOJ
-                    │   └─ public/  (css/js)  │
-                    └─────────────────────────┘
-```
+**Trước khi khóa** — bảng kiểm tra `[PASS]/[FAIL]`:
 
-| Service | Image | Vai trò | Cổng |
-| ------- | ----- | ------- | ---- |
-| `mariadb` | `mariadb:10.11` | Database `domjudge` | — |
-| `domserver` | `domjudge/domserver:latest` | Web + API + logic | `8080 → 80` |
-| `judgehost` | `domjudge/judgehost:latest` | Biên dịch & chấm bài | — |
+| Mục | Cách kiểm tra |
+| --- | --- |
+| Đa màn hình | `System.Windows.Forms.Screen::AllScreens` phải = 1 |
+| Độ phân giải | `EnumDisplaySettingsW` quét toàn bộ mode → `ChangeDisplaySettingsW` ép `max(W×H)` |
+| Remote Desktop | `SystemInformation::TerminalServerSession` phải = `$false` |
+| Máy ảo | `Win32_ComputerSystem.Manufacturer/Model` chứa `vmware`, `virtualbox`, `qemu`, `xen`, `parallels`, `innotek`, `bochs` |
+| Điều khiển từ xa | tên tiến trình khớp `teamviewer\|anydesk\|ultraviewer\|rustdesk\|parsec\|sunlogin\|awesun\|screenconnect` |
+| LAN | `TcpClient` tới `<IP>:8080`, timeout 3 s |
+| Trình duyệt | `HKCU\...\UrlAssociations\http\UserChoice\ProgId` → `HKCR\<ProgId>\shell\open\command`, fallback `msedge.exe` |
+| IDE | `devcpp.exe` / `codeblocks.exe` trong `Program Files`, `Program Files (x86)`, `C:\`, `D:\` |
 
-**Biến môi trường quan trọng** (`docker-compose.yml`):
+**Trong lúc thi**
 
-| Biến | Giá trị | Tác dụng |
-| ---- | ------- | -------- |
-| `CONTAINER_TIMEZONE` | `Asia/Ho_Chi_Minh` | Giờ Việt Nam |
-| `APP_ENV` | `dev` | Không cache Twig/Symfony → sửa giao diện thấy ngay |
-| `JUDGEDAEMON_PASSWORD` | `lcoj_judge_secret` | Khớp giữa domserver & judgehost |
-| `MYSQL_*` | `domjudge` / `domjudge_pass` | Khớp với service `mariadb` |
+* `DisableTaskMgr = 1`, `DisableLockWorkstation = 1` trong
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System`
+* Ép độ phân giải tối đa; tắt `explorer.exe` (mất Taskbar / Start Menu)
+* Xoá clipboard; mở IDE + trình duyệt Kiosk với profile tạm cách ly
+* Watchdog 500 ms: diệt `Taskmgr`, `explorer`, `SnippingTool`,
+  `ScreenClippingHost`, `obs64`, `zalo`, `telegram`, `discord`, `TeamViewer`,
+  `AnyDesk`, `UltraViewer_Desktop`, `wt`, `cmd` và mọi trình duyệt khác
+  trình duyệt đang thi
+* Nếu cửa sổ active không nằm trong danh sách cho phép → đếm vi phạm, ghi log,
+  **ép tiêu điểm quay lại** trình duyệt thi
+* Thanh giám thị `TopMost`: `Họ tên | Độ phân giải | Vi phạm: N | [Thoát (Giám thị)]`
 
-**Volume** (dữ liệu không mất khi `down`):
-
-| Volume | Chứa |
-| ------ | ---- |
-| `lcoj-mariadb-data` | Toàn bộ contest, bài nộp, user |
-| `lcoj-domserver-etc` | Mật khẩu admin, API secret |
-| `lcoj-domserver-var` | Cache/log của Symfony |
+**An toàn tuyệt đối:** toàn bộ thay đổi nằm trong `try { } finally { }`. Dù có
+lỗi bất ngờ, `finally` vẫn trả registry về `0`, khôi phục độ phân giải, đóng
+Kiosk và bật lại `explorer.exe`. Không bao giờ để màn hình đen.
 
 ---
 
-## 4. Cấu trúc thư mục
+## 4. Giới hạn đã biết (đọc trước khi triển khai)
+
+Đây là giới hạn **không thể khắc phục khi chạy bằng tài khoản User thường** —
+không phải lỗi của bộ script:
+
+1. **Ctrl+Alt+Del không chặn được.** Tổ hợp này do Winlogon xử lý ở mức hệ
+   điều hành. Ta chỉ vô hiệu hoá mục *Task Manager* trong màn hình đó.
+2. **Task Manager của Admin** không bị ảnh hưởng bởi policy `HKCU` của học sinh.
+   Muốn chặn phải đặt policy ở `HKLM` (cần Admin).
+3. **Tắt nguồn / reset** làm `finally` không chạy → dùng `2_THOAT_PHONG_THI.bat`.
+4. **Alt+F4 vẫn đóng được cửa sổ Kiosk**; thanh giám thị vẫn đếm vi phạm + ghi log.
+5. **Không dùng keyboard hook.** `WH_KEYBOARD_LL` không nhận sự kiện khi có
+   cửa sổ quyền cao hơn đang mở (UIPI), không chặn được Ctrl+Alt+Del, và có
+   thể bị hệ thống gỡ. Script **không hứa chặn phím** — chỉ giám sát + ghi log.
+6. **Edge Kiosk không phải môi trường cách ly tuyệt đối.** Cần chống gian lận
+   nghiêm ngặt thì dùng thêm Safe Exam Browser (`LCOJ-Contest.seb`) hoặc bật
+   AppLocker bằng tài khoản Admin của nhà trường.
+7. **Không có `/dev/kvm` trên GitHub Actions** → máy ảo chạy bằng TCG trong lúc
+   build; trên máy thầy, `1_MO_PHONG_THI.bat` tự dùng WHPX nếu có (nhanh hơn
+   nhiều khi chấm bài), nếu không thì lui về TCG.
+
+---
+
+## 5. Cấu trúc repo
 
 ```
 .
-├── docker-compose.yml          # 3 service đầy đủ (dùng hằng ngày)
-├── docker-compose.init.yml     # chỉ mariadb + domserver (bước 1 của setup)
-├── setup.ps1                   # cài đặt / khôi phục giao diện trên Windows
-├── export-offline.ps1          # đóng gói image đi thi offline
-├── import-offline.ps1          # nạp image ở phòng thi
-├── README-OFFLINE.md           # hướng dẫn chi tiết cho phòng thi
-├── custom-ui/                  # ⭐ GIAO DIỆN LCOJ — commit thay đổi ở đây
-│   ├── templates/              # → webapp/templates  (*.twig)
-│   └── public/                 # → webapp/public     (css, js, ảnh)
-│       └── css/custom/lcoj-theme.css   # skin LCOJ (không cần sửa .twig)
-└── legacy-installer/           # bản cài tay cũ (Ubuntu, không Docker)
+├── .github/workflows/
+│   └── build-portable-windows.yml   # 1 job, ubuntu-latest, workflow_dispatch
+├── exam-client/                     # → nén thành LCOJ-Client.zip cho học sinh
+│   ├── 1_VAO_PHONG_THI.bat
+│   ├── lcoj-lockdown.ps1            # toàn bộ logic phong tỏa
+│   ├── 2_THOAT_PHONG_THI.bat
+│   ├── 2_THOAT_PHONG_THI.ps1
+│   ├── LCOJ-Contest.seb
+│   └── README.md
+├── portable/
+│   ├── build-vm/
+│   │   ├── build-domjudge-vm.sh     # host: tải image Debian + libguestfs
+│   │   └── guest-install.sh         # guest: cài DOMjudge, MariaDB, chroot
+│   └── teacher/
+│       ├── 1_MO_PHONG_THI.bat
+│       ├── 2_TAT_PHONG_THI.bat
+│       └── HUONG_DAN_GIAO_VIEN.txt
+├── custom-ui/                       # giao diện LCOJ (nhúng vào DOMjudge)
+├── tools/                           # script kiểm tra, chạy trong CI
+│   ├── check-yaml.py
+│   ├── check-powershell.py
+│   ├── check-batch.py
+│   ├── check-seb.py
+│   └── check-encoding.py
+├── docker-legacy/                   # cách cũ (Docker Desktop + WSL2) — không còn là đường chính
+└── legacy-installer/                # cách cũ hơn nữa (cài tay trên Linux)
 ```
 
 ---
 
-## 5. Tuỳ biến giao diện LCOJ
+## 6. Kiểm tra trước khi tin dùng
 
-### 5.1. Cách nhanh nhất: sửa một file CSS
+Workflow chạy các bước kiểm tra **trước** khi build máy ảo, nên nếu có lỗi cú
+pháp thì biết ngay trong 2 phút đầu:
 
-DOMjudge **tự động nạp** mọi file trong `public/css/custom/`. Vì vậy phần lớn
-việc "đổi giao diện LCOJ" chỉ cần sửa:
+| Kiểm tra | Công cụ |
+| --- | --- |
+| YAML workflow | PyYAML + kiểm tra key trùng, `runs-on`, `needs`, step rỗng |
+| PowerShell | `[Parser]::ParseFile` (PSScriptAnalyzer) + `tree-sitter-powershell` |
+| Khối C# trong `Add-Type` | `tools/check-powershell.py` (cấm `$"..."`, `?.`, `out var` — C# 5) |
+| Batch | `tools/check-batch.py` (CRLF, caret cuối dòng, `goto` tới nhãn không tồn tại) |
+| Bash | `shellcheck -S warning` + `bash -n` |
+| Safe Exam Browser | `tools/check-seb.py` (plist, hash SHA-256, không comment XML) |
+| Encoding | `tools/check-encoding.py` (`.bat/.ps1/.txt` CRLF, `.txt` có BOM, `.sh` LF) |
+| Gói zip cuối | kiểm tra QEMU có `.dll` + `share/`, image > 500 MB, không có tiền tố `staging/` |
 
-```
-custom-ui/public/css/custom/lcoj-theme.css
-```
+Chạy lại toàn bộ ở máy local:
 
-```css
-:root {
-    --lcoj-primary: #d6336c;   /* đổi màu chủ đạo */
-}
-```
-
-Lưu rồi **F5** trang web — không cần build, không cần restart (nhờ `APP_ENV=dev`).
-
-### 5.2. Cách sâu hơn: sửa template
-
-Sau khi `setup.ps1` chạy, `custom-ui/templates/` chứa **toàn bộ** template gốc:
-
-| Muốn đổi | File |
-| -------- | ---- |
-| Khung trang, `<head>`, menu | `templates/base.html.twig` |
-| Trang đăng nhập | `templates/security/` |
-| Scoreboard công khai | `templates/public/` |
-| Trang đội thi | `templates/team/` |
-| Trang ban giám khảo | `templates/jury/` |
-
-Thêm logo vào thanh điều hướng — chèn vào `lcoj-theme.css`:
-
-```css
-.navbar-brand::before {
-    content: "";
-    display: inline-block;
-    width: 32px; height: 32px;
-    margin-right: .5rem;
-    vertical-align: middle;
-    background: url("/images/lcoj-logo.svg") no-repeat center / contain;
-}
-```
-
-### 5.3. Quy tắc vàng
-
-> ⚠️ **Không bao giờ để `custom-ui/templates` hoặc `custom-ui/public` rỗng
-> rồi chạy `docker compose up`.** Bind-mount thư mục rỗng sẽ che mất giao diện
-> trong image và trang web sẽ **trắng trơn**. Nếu lỡ xoá, chạy
-> `.\setup.ps1 -Force` để chép lại bản gốc.
-
----
-
-## 6. Lệnh thường dùng
-
-```powershell
-docker compose up -d                  # bật hệ thống
-docker compose down                   # tắt (giữ dữ liệu)
-docker compose ps                     # trạng thái container
-docker compose logs -f domserver      # log web server
-docker logs -f lcoj-judgehost         # log chấm bài
-docker compose restart domserver      # restart web (sau khi đổi .env)
-
-# Mật khẩu admin
-docker exec lcoj-domserver cat /opt/domjudge/domserver/etc/initial_admin_password.secret
-
-# Đặt lại mật khẩu admin
-docker exec lcoj-domserver dj_console domjudge:reset-user-password admin MatKhauMoi123
-
-# Backup database (ghi file .sql tren Windows)
-docker exec lcoj-mariadb sh -c "mariadb-dump -uroot -proot_pass domjudge" > backup.sql
-
-# Restore database: chuyen sang LF cho chuẩn, rồi đưa vào container
-(Get-Content backup.sql -Raw) -replace "`r`n", "`n" | docker exec -i lcoj-mariadb sh -c "mariadb -uroot -proot_pass domjudge"
-```
-
-> Gợi ý: có thể dùng `dj_setup_database dump` / `load` có sẵn trong container
-> (`docker exec lcoj-domserver dj_setup_database dump /tmp/x`), sau đó
-> `docker cp` file ra ngoài — an toàn hơn khi dữ liệu lớn.
-
----
-
-## 7. Đóng gói đi thi offline
-
-Trên máy **có Internet**:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\export-offline.ps1 -IncludeUi
-```
-
-→ tạo thư mục `lcoj-offline-package/` chứa:
-
-```
-lcoj-domjudge-offline.tar   # 3 image (~2 GB) — docker save
-import-offline.ps1          # nạp image + chạy
-docker-compose.yml
-custom-ui/                  # giao diện LCOJ
-README-OFFLINE.md           # hướng dẫn tại phòng thi
-```
-
-Chép cả thư mục sang USB. Tại phòng máy **không có mạng**:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\import-offline.ps1
-```
-
-> `*.tar` đã bị `.gitignore` chặn nên không sợ push nhầm file nặng lên Git.
-> Chi tiết & checklist trước giờ thi: xem [`README-OFFLINE.md`](README-OFFLINE.md).
-
----
-
-## 8. Xử lý sự cố
-
-| Hiện tượng | Nguyên nhân & cách xử lý |
-| ---------- | ------------------------ |
-| **Trang web trắng trơn** | `custom-ui/` rỗng khi `up`. Chạy `.\setup.ps1 -Force` để chép lại giao diện gốc. |
-| **Không đăng nhập được `admin`** | Mật khẩu đã đổi ở lần chạy trước. Đọc lại: `docker exec lcoj-domserver cat /opt/domjudge/domserver/etc/initial_admin_password.secret`. Nếu vẫn sai: `docker exec lcoj-domserver dj_console domjudge:reset-user-password admin MatKhauMoi`. |
-| **Judgehost không xanh trong Jury → Judgehosts** | Xem `docker logs lcoj-judgehost`. Nếu báo lỗi `cgroup`: cập nhật Docker Desktop mới nhất, bật WSL2 backend. |
-| **Lỗi "port is already allocated"** | Cổng 8080 bị chiếm. Sửa `"8080:80"` → `"8090:80"` trong `docker-compose.yml`. |
-| **Sửa giao diện mà không thấy đổi** | Kiểm tra `APP_ENV: dev` trong `docker-compose.yml`; xoá cache: `docker exec lcoj-domserver rm -rf webapp/var/cache/dev` rồi F5. |
-| **Domserver khởi động mãi không xong** | Lần đầu cần vài phút để cài schema. Xem `docker compose logs -f domserver`. |
-| **Mất hết dữ liệu sau `down -v`** | `-v` xoá volume. Chỉ dùng `docker compose down` (không `-v`). |
-
-Kiểm tra nhanh toàn hệ thống:
-
-```powershell
-docker compose ps            # cả 3 phải "running"
-docker exec lcoj-domserver sh -c 'curl -s -o /dev/null -w "%{http_code}" http://localhost/api'   # 200
-docker logs lcoj-judgehost 2>&1 | Select-String "judgedaemon|registered"
+```bash
+python3 tools/check-yaml.py
+python3 tools/check-batch.py exam-client/*.bat portable/teacher/*.bat
+python3 tools/check-seb.py
+python3 tools/check-encoding.py
+shellcheck -S warning portable/build-vm/*.sh
 ```
 
 ---
 
-## 9. Bảo mật & lưu ý khi thi
+## 7. Giao diện LCOJ (`custom-ui/`)
 
-Repo này dùng **mật khẩu mặc định, công khai** trong `docker-compose.yml`:
+Không đổi so với trước. Khi build máy ảo:
 
-```
-domjudge / domjudge_pass / root_pass / lcoj_judge_secret
-```
+* `custom-ui/public/` → `/usr/share/domjudge/webapp/public/`
+  (DOMjudge tự nạp mọi file trong `css/custom/` và `js/custom/`)
+* `custom-ui/templates/` → `/usr/share/domjudge/webapp/templates/`
+  **chỉ khi** thư mục có ít nhất một file `.twig`; nếu chỉ có README thì giữ
+  nguyên template gốc cho an toàn
 
-Điều đó **chấp nhận được** cho máy local / phòng thi offline (không lộ ra
-Internet), nhưng **tuyệt đối không** dùng nguyên trạng để chạy trên VPS có IP
-công khai. Trước khi triển khai thật, hãy:
-
-1. Đổi `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `JUDGEDAEMON_PASSWORD`
-   (**phải đổi ở cả 3 service** cho khớp nhau).
-2. Đổi `APP_ENV: dev` → `prod` (nhanh hơn, không lộ trang debug).
-3. Không mở cổng `3306` của `mariadb` ra ngoài (repo cố ý không publish cổng này).
-4. Đặt sau reverse proxy có HTTPS nếu cần truy cập từ xa.
-
-Ghi nhớ:
-
-* Ở phòng thi, **phải thử chấm một bài trước giờ thi** và **tắt mạng thử lại**
-  để chắc mọi thứ chạy local.
-* Backup database ngay trước khi bắt đầu.
-* `docker compose down` (không `-v`) khi tắt máy — dữ liệu vẫn còn nguyên.
-
----
-
-## Bản cài cũ
-
-`legacy-installer/` chứa `install.sh` (cài DOMjudge thủ công lên Ubuntu server
-trần: apt, MySQL, Apache, build từ source) — dùng khi **không** muốn Docker.
-Xem [`legacy-installer/README.md`](legacy-installer/README.md).
+Xem `custom-ui/public/README.md` và `custom-ui/templates/README.md`.

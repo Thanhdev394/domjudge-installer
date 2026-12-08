@@ -1,0 +1,151 @@
+@echo off
+REM ============================================================================
+REM  LCOJ - 2_TAT_PHONG_THI.bat
+REM  Tat may ao DOMjudge MOT CACH AN TOAN (ACPI shutdown qua QEMU monitor).
+REM
+REM  KHONG tat bang cach kill tien trinh: lam vay se hong MariaDB.
+REM  Script gui lenh "system_powerdown" -> Linux chay shutdown binh thuong
+REM  -> MariaDB dong sach -> may ao tat.
+REM
+REM  Neu may ao khong tat trong 120 giay, script se hoi co buoc ep buoc khong.
+REM ============================================================================
+setlocal EnableExtensions EnableDelayedExpansion
+
+set "ROOT=%~dp0"
+set "PIDFILE=%ROOT%.qemu.pid"
+set "MONPORT=4444"
+set "PS1=%TEMP%\lcoj_monitor.ps1"
+
+echo.
+echo  ================================================================
+echo   L C O J   -   T A T   P H O N G   T H I
+echo  ================================================================
+echo.
+
+REM -------------------------------------------------- may ao co dang chay?
+tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" 2>nul | find /I "qemu-system-x86_64.exe" >nul
+if errorlevel 1 (
+    echo  May ao khong chay ^(co the da tat truoc do^).
+    if exist "%PIDFILE%" del /Q "%PIDFILE%" >nul 2>&1
+    echo.
+    pause
+    exit /b 0
+)
+
+echo  Tim thay may ao dang chay.
+echo  Gui tin hieu ACPI shutdown toi cong monitor %MONPORT%...
+echo.
+
+REM ---------------------------------------- tao script PowerShell gui lenh
+if exist "%PS1%" del /Q "%PS1%" >nul 2>&1
+>"%PS1%" echo $ErrorActionPreference = 'Stop'
+>>"%PS1%" echo $client = $null
+>>"%PS1%" echo $writer = $null
+>>"%PS1%" echo try {
+>>"%PS1%" echo     $client = New-Object System.Net.Sockets.TcpClient
+>>"%PS1%" echo     $client.Connect('127.0.0.1', %MONPORT%)
+>>"%PS1%" echo     $stream = $client.GetStream()
+>>"%PS1%" echo     $writer = New-Object System.IO.StreamWriter($stream)
+>>"%PS1%" echo     $writer.AutoFlush = $true
+>>"%PS1%" echo     Start-Sleep -Milliseconds 500
+>>"%PS1%" echo     $writer.WriteLine('system_powerdown')
+>>"%PS1%" echo     Start-Sleep -Milliseconds 800
+>>"%PS1%" echo     Write-Host '  [OK] Da gui lenh system_powerdown.'
+>>"%PS1%" echo } catch {
+>>"%PS1%" echo     Write-Host ('  [LOI] ' + $_.Exception.Message)
+>>"%PS1%" echo     exit 1
+>>"%PS1%" echo } finally {
+>>"%PS1%" echo     if ($writer) { try { $writer.Close() } catch {} }
+>>"%PS1%" echo     if ($client) { try { $client.Close() } catch {} }
+>>"%PS1%" echo }
+>>"%PS1%" echo exit 0
+
+powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PS1%"
+set "SEND_RC=%ERRORLEVEL%"
+del /Q "%PS1%" >nul 2>&1
+
+if not "%SEND_RC%"=="0" goto :khong_gui_duoc
+
+REM -------------------------------------------------- doi may ao tat han
+echo.
+echo  Dang doi may ao tat han (toi da 120 giay)...
+set /A DEM=0
+
+:doi_tat
+set /A DEM+=1
+tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" 2>nul | find /I "qemu-system-x86_64.exe" >nul
+if errorlevel 1 goto :da_tat
+if %DEM% GEQ 40 goto :het_gio
+timeout /t 3 /nobreak >nul
+goto :doi_tat
+
+goto :eof
+
+REM ======================================================================
+REM  Cac nhan duoi day phai nam sau luong chinh (co "exit" hoac goto :eof).
+REM ======================================================================
+
+:da_tat
+if exist "%PIDFILE%" del /Q "%PIDFILE%" >nul 2>&1
+echo.
+echo  ================================================================
+echo   [OK] PHONG THI DA TAT AN TOAN
+echo  ================================================================
+echo.
+echo   Du lieu bai thi va database duoc dong sach.
+echo   Co the rut dien / tat may tinh.
+echo.
+pause
+exit /b 0
+
+:het_gio
+echo.
+echo  [CANH BAO] May ao van chay sau 120 giay.
+echo.
+echo  Co the Linux dang cham (TCG) nen shutdown lau hon binh thuong.
+echo  Hay doi them, hoac chon ep tat neu can gap.
+echo.
+choice /C YN /N /M "  Doi them 120 giay nua (N) hay Ep tat (Y)? "
+if errorlevel 2 goto :doi_them
+goto :ep_tat
+
+:doi_them
+set /A DEM=0
+goto :doi_tat
+
+:khong_gui_duoc
+echo.
+echo  [CANH BAO] Khong gui duoc lenh qua monitor.
+echo             May ao co the duoc mo tu phien ban cu (khong bat monitor).
+echo.
+echo  Ban co muon EP TAT may ao khong? ^(co the lam hong database^)
+echo  Chi nen chon Y neu may ao bi treo hoan toan.
+echo.
+choice /C YN /N /M "  Ep tat (Y) hay Huy (N)? "
+if errorlevel 2 goto :huy
+goto :ep_tat
+
+:ep_tat
+echo.
+echo  Dang ep tat tien trinh QEMU...
+taskkill /IM qemu-system-x86_64.exe /F >nul 2>&1
+timeout /t 3 /nobreak >nul
+if exist "%PIDFILE%" del /Q "%PIDFILE%" >nul 2>&1
+echo.
+echo  [CANH BAO] Da ep tat. Database co the bi hong neu dang ghi du lieu.
+echo.
+echo  Truoc khi thi lai, nen kiem tra:
+echo    1. Mo phong thi lai ^(1_MO_PHONG_THI.bat^).
+echo    2. Neu DOMjudge khong len duoc: khoi dong may ao co hien thi
+echo       (them "-display sdl" vao lenh QEMU), dang nhap root, chay:
+echo          mariadb-check --auto-repair --all-databases
+echo.
+pause
+exit /b 1
+
+:huy
+echo.
+echo  Da huy. May ao van dang chay.
+echo.
+pause
+exit /b 0
