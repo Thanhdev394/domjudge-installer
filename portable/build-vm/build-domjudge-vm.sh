@@ -184,7 +184,7 @@ trap cleanup EXIT
 # ------------------------------------------------------------------ kiem tra tools
 log "Kiem tra cong cu"
 MISSING=""
-for tool in qemu-img virt-customize curl tar zip unzip; do
+for tool in qemu-img virt-customize guestfish curl tar zip unzip; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         MISSING="$MISSING $tool"
     fi
@@ -322,18 +322,14 @@ appliance_selftest() {
     if command -v libguestfs-test-tool >/dev/null 2>&1; then
         libguestfs-test-tool
     else
-        # Fallback khi goi libguestfs-tools khong kem test tool: bat
-        # virt-customize chay tren mot image rong de no buoc phai dung appliance.
-        local probe
-        probe="$(mktemp -u -t lcoj-probe-XXXXXX.qcow2)"
-        qemu-img create -f qcow2 "$probe" 64M >/dev/null
-        # --no-network: khong can mang cho buoc thu; --format qcow2 cho ro rang
-        # --format PHAI dung TRUOC -a: virt-customize bao
-        #   "error: --format parameter must appear before -a parameter"
-        virt-customize --format qcow2 -a "$probe" --no-network --run-command true
-        local rc=$?
-        rm -f "$probe"
-        return $rc
+        # Fallback khi goi libguestfs-tools khong kem test tool.
+        #
+        # KHONG dung virt-customize tren dia rong: no phai inspect guest de
+        # tim OS nen se chet voi
+        #     "no operating systems were found in the guest image".
+        # guestfish voi `-a /dev/null` chi can khoi dong appliance - dung
+        # thu ta muon kiem tra - va khong doi guest OS.
+        guestfish -a /dev/null run : debug sh 'true'
     fi
 }
 
@@ -362,74 +358,56 @@ echo "libguestfs san sang (appliance da khoi dong thanh cong)."
 if [ "$CHECK_ONLY" = "1" ]; then
     log "Kiem tra mang/DNS THUC SU trong appliance"
 
-    # QUAN TRONG: phai dung mot image CO HE DIEU HANH.
-    # Lan truoc toi tao mot dia qcow2 RONG roi dua cho virt-customize, nen:
-    #     virt-customize: error: no operating systems were found in the
-    #                     guest image
-    # virt-customize can mount filesystem cua guest va chroot vao do de chay
-    # lenh; dia rong thi khong co gi de mount. Dung chinh Debian cloud image
-    # (thu ma buoc build that cung dung) - tai ve neu chua co.
-    CHECK_IMG="$BASE_IMAGE_CACHE"
-    if [ ! -s "$CHECK_IMG" ]; then
-        log "Tai Debian cloud image de kiem tra mang (~340 MB)"
-        mkdir -p "$(dirname "$CHECK_IMG")"
-        # Tai ra file tam roi moi doi ten: neu bi ngat giua chung thi lan sau
-        # khong dung phai file cut.
-        curl -fSL --retry 3 --retry-delay 5 -o "${CHECK_IMG}.part" "$IMAGE_URL"
-        mv "${CHECK_IMG}.part" "$CHECK_IMG"
-    else
-        echo "  Dung lai image da tai: $CHECK_IMG"
-    fi
-    if [ ! -s "$CHECK_IMG" ]; then
-        echo "[FAIL] Khong tai duoc image kiem tra: $IMAGE_URL" >&2
-        exit 1
-    fi
-    ls -l "$CHECK_IMG"
-    # Ep dinh dang qcow2: file tai tu cloud.debian.org la qcow2 that, nhung
-    # khai bao ro rang de tranh libguestfs tu doan sai.
-
+    # DUNG guestfish, KHONG dung virt-customize.
+    #
+    # Ly do: virt-customize phai INSPECT guest de tim he dieu hanh roi moi
+    # mount/chroot vao do ma chay lenh. Vi vay no doi mot image CO OS that:
+    #   - dia qcow2 rong     -> "no operating systems were found in the
+    #                           guest image"
+    #   - image Debian that  -> chay duoc, nhung phai tai 340 MB chi de test
+    #                           mang, va van phu thuoc viec inspect thanh cong.
+    #
+    # guestfish voi `-a /dev/null` KHONG can guest OS: no chi can khoi dong
+    # appliance (dung thu ta dang muon test) va chay lenh trong do. `--network`
+    # bat mang user-mode cua QEMU cho appliance - dung thu ma apt ben trong
+    # guest-install.sh se dung sau nay.
+    #
+    # Day la idiom chinh thuc cua libguestfs, vi du:
+    #   guestfish --network -a /dev/null run
     NET_LOG="$WORK_DIR/netcheck.log"
-    # --no-logfile: khong ghi log vao guest; ta chi can stdout
-    if virt-customize --format qcow2 -a "$CHECK_IMG" \
-            --run-command 'ip -brief a; echo "---"; cat /etc/resolv.conf; echo "---"; getent hosts deb.debian.org && echo DNS_OK' \
-            >"$NET_LOG" 2>&1; then
-        echo "  appliance boot duoc"
-    else
-        echo "  appliance KHONG boot duoc - xem $NET_LOG"
-        tail -20 "$NET_LOG"
-        echo ""
-        echo "[FAIL] Moi truong libguestfs chua dung duoc."
+    if ! guestfish --network -a /dev/null run : debug sh '
+            set -e
+            echo "=== ip -brief a ==="
+            ip -brief a
+            echo "=== /etc/resolv.conf ==="
+            cat /etc/resolv.conf
+            echo "=== getent hosts deb.debian.org ==="
+            getent hosts deb.debian.org
+        ' >"$NET_LOG" 2>&1; then
+        echo "  Loi mang/DNS trong appliance - xem $NET_LOG"
+        cat "$NET_LOG"
+        {
+            echo ""
+            echo "=============================================================="
+            echo "LOI: appliance khong co mang/DNS."
+            echo ""
+            echo "Nguyen nhan thuong gap tren GitHub Actions runner:"
+            echo "  libguestfs chon 'passt' lam backend mang, nhung passt khong"
+            echo "  truyen duoc frame tren kernel 7.0 cua runner -> DHCP that bai"
+            echo "  -> khong co nameserver -> apt se bao 'Temporary failure"
+            echo "  resolving' khi cai goi."
+            echo ""
+            echo "  setup_guest_network() da dat shim passt va cai dhcp client."
+            echo "  Neu van loi: go han passt bang 'sudo apt-get remove -y passt'."
+            echo "=============================================================="
+        } >&2
         exit 1
     fi
 
-    if grep -q 'DNS_OK' "$NET_LOG"; then
-        echo "  DNS trong appliance: OK"
-        echo ""
-        echo "[PASS] Moi truong libguestfs + mang OK (che do --check, khong build may ao)."
-        exit 0
-    fi
-
-    {
-        echo ""
-        echo "  DNS trong appliance: THAT BAI"
-        echo ""
-        echo "  --- mang trong appliance ---"
-        sed -n '/^.*---$/,/^---$/p' "$NET_LOG" | head -20
-        echo "  ----------------------------"
-        echo ""
-        echo "=============================================================="
-        echo "LOI: appliance boot duoc NHUNG khong co mang/DNS."
-        echo "     Neu chi kiem tra 'boot duoc' thi loi nay chi lo ra rat muon,"
-        echo "     luc apt ben trong that bai voi 'Temporary failure resolving'."
-        echo ""
-        echo "Nguyen nhan thuong gap: libguestfs dung 'passt' (khong truyen duoc"
-        echo "  frame tren kernel 7.0 cua runner) hoac thieu isc-dhcp-client."
-        echo "  Ca hai da duoc setup_guest_network() xu ly - xem log phia tren."
-        echo "=============================================================="
-    } >&2
+    echo "Mang/DNS appliance: OK"
     echo ""
-    echo "[FAIL] Mang trong appliance khong hoat dong."
-    exit 1
+    echo "[PASS] Moi truong libguestfs + mang OK (che do --check, khong build may ao)."
+    exit 0
 fi
 
 # ------------------------------------------------------------------ tai du lieu
