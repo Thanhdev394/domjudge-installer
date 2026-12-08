@@ -368,51 +368,85 @@ jobs:
 
           # KHONG dung user-data dang cloud-config day du: Debian genericcloud
           # da co san user 'debian'. Ta chi can chay 1 script roi tat may.
+          # -----------------------------------------------------------------
+          # HAI FILE, KHONG PHAI MOT:
+          #
+          #   write_files -> /root/lcoj-run.sh   (script #!/bin/bash)
+          #   runcmd      -> /bin/bash /root/lcoj-run.sh
+          #
+          # VI SAO: cloud-init chay `runcmd` bang /bin/sh, va tren Debian 12
+          # /bin/sh = dash. dash KHONG ho tro `set -o pipefail`:
+          #     $ dash -c 'set -o pipefail'
+          #     dash: 1: set: Illegal option -o pipefail
+          # Loi nay lam ca khoi runcmd chết NGAY o dong dau, nen
+          # guest-install.sh khong duoc chay va `poweroff` cũng không duoc
+          # goi -> VM ngoi mai o dau nhac dang nhap ttyS0.
+          #
+          # Bang cach dat logic vao script co shebang #!/bin/bash (qua
+          # write_files), ta dung duoc pipefail va moi tinh nang bash.
+          # runcmd chi con MOT lenh duy nhat, khong the sai.
+          # -----------------------------------------------------------------
           cat > cloudinit/user-data <<'CLOUDINIT_END'
           #cloud-config
           # LCOJ base image: chay guest-install.sh mot lan duoi systemd that.
-          # 'runcmd' chay o giai doan cuoi cua cloud-init, khi mang da len va
-          # systemd la PID 1 (moi systemctl deu co tac dung that).
-          runcmd:
-            - |
-              set -x
-              echo "=== LCOJ: bat dau guest-install.sh ==="
-              # Stream TRUC TIEP ra console serial (ttyS0) va VAN luu file.
-              #
-              # Truoc day: > /var/log/... 2>&1  -> khi script chet, KHONG co
-              # dong nao ra serial console, chi thay "RC=1" sau 22ms va phai
-              # doan xem hong o dau.
-              #
-              # 'tee' ghi dong thoi ra ca hai noi. stdout cua runcmd da duoc
-              # cloud-init noi vao console, nen moi dong cua guest-install.sh
-              # se hien ngay trong log GitHub Actions.
-              set -o pipefail
-              # timeout -k 30s 35m: chan TREN CUNG cho guest-install.sh.
-              # Runner co timeout 40m o phia QEMU, nen day phai NHO HON de
-              # khach kip sync + poweroff sach se thay vi bi cat ngang.
-              #   -k 30s : sau khi het 35m, gui SIGTERM; 30s sau thi SIGKILL
-              timeout -k 30s 35m /root/guest-install.sh 2>&1 \
-                | tee -a /var/log/lcoj-guest-install.log
-              RC=$?
-              echo "=== LCOJ: guest-install.sh ket thuc, RC=$RC ==="
-              cp /var/log/lcoj-guest-install.log /root/lcoj-guest-install.log || true
-              sync
-              if [ "$RC" -ne 0 ]; then
-                echo "LCOJ-BUILD-FAILED rc=$RC"
-                echo "--- 60 dong cuoi cua log ---"
-                tail -60 /var/log/lcoj-guest-install.log || true
-                sleep 5
-                # 'systemctl poweroff -i': -i = "ignore inhibitors", bo qua
-                # nhung thu co the chan viec tat may (vd session dang mo).
-                # KHONG dung -f: de systemd unmount /dev/vda sach se.
+          write_files:
+            - path: /root/lcoj-run.sh
+              permissions: '0755'
+              owner: root:root
+              content: |
+                #!/bin/bash
+                # Wrapper quanh guest-install.sh.
+                #
+                # NHIEM VU 1: stream log ra console (ttyS0) VA luu file.
+                # NHIEM VU 2: LUON LUON tat may - du thanh cong, that bai,
+                #             hay bi timeout. Neu khong, VM ngoi mai o dau
+                #             nhac dang nhap va job treo den het 40m.
+
+                LOG=/var/log/lcoj-guest-install.log
+
+                echo "=== LCOJ: bat dau guest-install.sh ==="
+
+                # `timeout -k 30s 35m`: chan tren cung. Runner co 40m o phia
+                # QEMU, nen 35m de khach kip sync + poweroff sach se.
+                timeout -k 30s 35m /root/guest-install.sh 2>&1 | tee -a "$LOG"
+                RC=${PIPESTATUS[0]}
+
+                echo "=== LCOJ: guest-install.sh ket thuc, RC=$RC ==="
+
+                # Luu ban log ra /root de buoc sau trong workflow lay ra duoc
+                # (ke ca khi /var/log bi xoa boi don dep).
+                cp "$LOG" /root/lcoj-guest-install.log 2>/dev/null || true
+
+                if [ "$RC" -eq 124 ]; then
+                  echo "LCOJ-BUILD-TIMEOUT rc=124 (guest-install.sh vuot 35m)"
+                fi
+                if [ "$RC" -ne 0 ]; then
+                  echo "LCOJ-BUILD-FAILED rc=$RC"
+                  echo "--- 60 dong cuoi cua log ---"
+                  tail -60 "$LOG" 2>/dev/null || true
+                else
+                  echo "LCOJ-BUILD-OK"
+                fi
+
+                # ------------------------------------------------------------------
+                # LUON TAT MAY. Khong co `set -e` o day va khong return som.
+                # `systemctl poweroff -i`: -i = ignore inhibitors (bo qua thu
+                # co the chan tat may). KHONG dung -f de systemd unmount
+                # /dev/vda sach se (het "I/O error, dev vda").
+                # ------------------------------------------------------------------
                 sync
-                systemctl poweroff -i || poweroff
-                exit 1
-              fi
-              echo "LCOJ-BUILD-OK"
-              sync
-              sleep 2
-              systemctl poweroff -i || poweroff
+                sleep 2
+                systemctl poweroff -i || poweroff || {
+                  echo "CANH BAO: khong tat duoc may - ep bang -f" >&2
+                  poweroff -f
+                }
+
+          runcmd:
+            # Chi MOT lenh. Chay bang bash (script co shebang #!/bin/bash).
+            # Dat `|| true` de du script tra ve khac 0, cloud-init van coi
+            # runcmd la xong (moi viec tat may da nam trong script).
+            - /bin/bash /root/lcoj-run.sh || true
+
           # Tat cloud-init sau lan chay nay de cac lan boot sau nhanh
           always: false
           CLOUDINIT_END
