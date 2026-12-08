@@ -592,6 +592,44 @@ for target in domserver install-domserver judgehost install-judgehost; do
     tail -3 "/tmp/lcoj-make-${target}.log"
 done
 
+# ---- 4.4a kiem tra vendor/autoload_runtime.php -------------------------------
+#
+# Day CHINH LA file ma `make` bao loi khi composer that bai:
+#     make[1]: *** [Makefile:34: vendor/autoload_runtime.php] Error 1
+#
+# webapp/Makefile ghi ro:
+#     vendor/autoload_runtime.php:
+#             composer dump-autoload -o -a
+#     # "This is needed since symfony/runtime is a Composer plugin that runs
+#     #  while dumping the autoload file."
+#
+# composer.json khai bao allow-plugins: {"symfony/runtime": true}. Nhung khi
+# chay bang root ma THIEU COMPOSER_ALLOW_SUPERUSER, composer TAT het plugin
+# ("Composer plugins have been disabled for safety in this non-interactive
+# session") => symfony/runtime khong chay => file nay khong duoc sinh.
+#
+# Neu de `make install-domserver` phat hien thi da qua muon (no se chay lai
+# domserver -> composer lai -> lai fail). Kiem tra NGAY o day:
+if [ -d "${SRC_DIR}/webapp/vendor" ]; then
+    if [ -f "${SRC_DIR}/webapp/vendor/autoload_runtime.php" ]; then
+        echo "[OK] webapp/vendor/autoload_runtime.php"
+    else
+        echo "CANH BAO: thieu webapp/vendor/autoload_runtime.php" >&2
+        echo "         symfony/runtime la Composer plugin; neu no bi tat thi file" >&2
+        echo "         nay khong duoc sinh. Dang thu tao lai voi plugin bat..." >&2
+        echo "         (COMPOSER_ALLOW_SUPERUSER=${COMPOSER_ALLOW_SUPERUSER:-<unset>})" >&2
+        ( cd "${SRC_DIR}/webapp" && \
+          composer dump-autoload -o -a >/tmp/lcoj-autoload.log 2>&1 ) || true
+        if [ -f "${SRC_DIR}/webapp/vendor/autoload_runtime.php" ]; then
+            echo "[OK] da tao lai duoc autoload_runtime.php"
+        else
+            echo "LOI: van khong tao duoc autoload_runtime.php. 60 dong cuoi:" >&2
+            tail -60 /tmp/lcoj-autoload.log >&2 || true
+            exit 1
+        fi
+    fi
+fi
+
 # ---- 4.4 kiem tra ket qua ---------------------------------------------------
 echo "Kiem tra ket qua cai dat:"
 # Voi --prefix=/usr + --enable-fhs:
