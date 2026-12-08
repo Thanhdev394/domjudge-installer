@@ -189,7 +189,6 @@ jobs:
           PRIMARY="https://www.domjudge.org/releases/domjudge-${DOMJUDGE_VERSION}.tar.gz"
           FALLBACK="https://codeload.github.com/DOMjudge/domjudge/tar.gz/refs/tags/${DOMJUDGE_VERSION}"
 
-          mkdir -p src
           if curl -fsSL --retry 2 --retry-delay 5 -o domjudge.tar.gz "$PRIMARY"; then
             echo "Tai duoc tu domjudge.org (release chinh thuc)"
             SRC_USED="$PRIMARY"
@@ -200,21 +199,33 @@ jobs:
             SRC_USED="$FALLBACK"
           fi
           echo "NGUON: $SRC_USED"
+          ls -lh domjudge.tar.gz
+          du -h domjudge.tar.gz
 
-          tar -xzf domjudge.tar.gz -C src
-          mv "src/domjudge-${DOMJUDGE_VERSION}" src/domjudge-src
+          # KHONG giai nen o day. Tarball duoc chep NGUYEN (nen) vao image,
+          # guest-install.sh giai nen trong guest sau khi cloud-init da mo
+          # rong / len $DISK_SIZE.
+          #
+          # Nhung van kiem tra noi dung tarball ngay tai day de biet truoc
+          # se phai bootstrap hay khong - doc log la biet ngay, khong phai
+          # doi den luc make moi ro.
+          echo "--- Noi dung goc cua tarball ---"
+          TOPDIR=$(tar -tzf domjudge.tar.gz | sed -n '1p' | cut -d/ -f1)
+          echo "Thu muc goc: $TOPDIR/"
 
-          if [ -f src/domjudge-src/configure ]; then
+          if tar -tzf domjudge.tar.gz | grep -qx "${TOPDIR}/configure"; then
             echo "  co ./configure  -> khong can bootstrap"
           else
-            echo "  KHONG co ./configure -> guest-install.sh se bootstrap"
+            echo "  KHONG co ./configure -> guest-install.sh se bootstrap (make configure)"
           fi
-          if [ -d src/domjudge-src/webapp/vendor ]; then
+          if tar -tzf domjudge.tar.gz | grep -q "^${TOPDIR}/webapp/vendor/"; then
             echo "  co webapp/vendor -> khong can composer install"
           else
             echo "  KHONG co webapp/vendor -> guest-install.sh se chay composer"
           fi
-          du -sh src/domjudge-src
+
+          # Dem so file: 321 MB / ~14000 file la ly do chep tarball nhanh hon
+          echo "So file trong tarball: $(tar -tzf domjudge.tar.gz | wc -l)"
 
       # ---------------------------------------------------------------------
       #  4. MO RONG DIA (phai lam TRUOC khi boot)
@@ -269,54 +280,83 @@ jobs:
           set -euo pipefail
           chmod +x portable/build-vm/guest-install.sh
 
-          # --- QUAN TRONG: 'virt-copy-in DIR dest' chep NOI DUNG cua DIR vao
-          # dest, KHONG tao dest/<ten-dir>. Vi vay:
-          #     --copy-in src/domjudge-src:/root/
-          # se rai toan bo noi dung domjudge-src vao /root/, chu KHONG tao
-          # /root/domjudge-src/. guest-install.sh lai doi /root/domjudge-src.
+          # -----------------------------------------------------------------
+          # CHEP TARBALL NEN, KHONG CHEP THU MUC DA GIAI NEN.
           #
-          # Cach dung: chep vao mot thu muc trung gian, roi `mv` ben trong guest.
+          # Truoc day (loi): giai nen tarball tren runner roi --copy-in ca
+          # thu muc domjudge-src -> 321 MB, hang nghin file nho.
+          #   - cham (moi file la mot lan ghi qua giao thuc libguestfs)
+          #   - ton cho trong cua filesystem 2.9 GB CHUA duoc mo rong
+          #     (resize2fs chi chay khi cloud-init boot lan dau)
+          #
+          # Bay gio: chep domjudge.tar.gz (~50 MB, mot file duy nhat) va de
+          # guest-install.sh giai nen trong guest SAU KHI cloud-init da mo
+          # rong / len $DISK_SIZE.
+          #
+          # LUU Y ve ten thu muc goc trong tarball:
+          #   - release domjudge.org : domjudge-9.0.2/
+          #   - GitHub codeload      : DOMjudge-9.0.2/
+          # => giai nen bang --strip-components=1, khong phu thuoc ten.
+          # -----------------------------------------------------------------
           mkdir -p payload
-          cp -a src/domjudge-src payload/domjudge-src
-          cp -a portable/build-vm/guest-install.sh payload/
+          cp domjudge.tar.gz payload/
+          cp portable/build-vm/guest-install.sh payload/
           du -sh payload
+          ls -lh payload/
 
           # -----------------------------------------------------------------
-          # CANH BAO THAT: luc nay filesystem ben trong image VAN LA 2.9 GB.
-          # qemu-img resize chi mo rong container; resize2fs chi chay khi
-          # cloud-init boot lan dau. virt-customize ghi THANG vao filesystem
-          # 2.9 GB do -> neu payload qua lon thi "No space left on device".
+          # Kiem tra cho trong: dung `virt-df` KHONG co tham so duong dan.
           #
-          # Payload ~66 MB nen lot, nhung ta kiem tra DUNG LUONG CON TRONG
-          # de fail som voi thong bao ro rang thay vi loi libguestfs mo ho.
+          #   SAI: virt-df -a work.qcow2 --csv /    -> virt-df coi '/' la mot
+          #        disk image va bao loi; 2>/dev/null che mat loi, set -e
+          #        giet step ngay tai day (dung trieu chung da gap).
+          #
+          #   DUNG: virt-df -a work.qcow2 --csv      -> liet ke moi filesystem,
+          #        ta chon dong cua /dev/sda1 (hoac /dev/vda1).
+          #
+          # Day chi la CANH BAO MEM: payload ~50 MB nam gon trong ~1.5 GB
+          # con trong. Neu doc khong duoc thi bo qua, KHONG lam chet build.
           # -----------------------------------------------------------------
-          AVAIL_KB=$(virt-df -a work.qcow2 --csv / 2>/dev/null \
-            | awk -F, 'NR==2 {gsub(/ /,"",$4); print int($4/1024)}')
-          PAYLOAD_KB=$(du -sk payload | cut -f1)
-          echo "Con trong trong image : ${AVAIL_KB:-?} MB"
-          echo "Payload can           : ${PAYLOAD_KB} MB"
-          if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt $((PAYLOAD_KB * 3)) ]; then
-            echo "[FAIL] khong du cho trong: can it nhat 3x payload (${PAYLOAD_KB} MB)"
-            echo "       con trong chi ${AVAIL_KB} MB"
-            echo "       -> tang DISK_SIZE, hoac boot mot lan de resize2fs chay truoc"
-            exit 1
+          if VIRTDF=$(virt-df -a work.qcow2 --csv 2>&1); then
+            echo "virt-df:"
+            echo "$VIRTDF" | sed 's/^/  /'
+            AVAIL_KB=$(echo "$VIRTDF" | awk -F, '
+              NR>1 && ($1 ~ /\/dev\/(s|v)da1$/) {
+                gsub(/ /,"",$4); print int($4/1024); exit
+              }')
+            PAYLOAD_KB=$(du -sk payload | cut -f1)
+            if [ -n "$AVAIL_KB" ]; then
+              echo "Con trong trong image : ${AVAIL_KB} MB"
+              echo "Payload can           : ${PAYLOAD_KB} MB"
+              if [ "$AVAIL_KB" -lt "$PAYLOAD_KB" ]; then
+                echo "[FAIL] payload lon hon cho trong con lai cua filesystem"
+                echo "       -> tang DISK_SIZE"
+                exit 1
+              fi
+              echo "[PASS] payload vua cho trong"
+            else
+              echo "[CANH BAO] khong tim thay dong /dev/sda1 trong virt-df - bo qua kiem tra"
+            fi
+          else
+            echo "[CANH BAO] virt-df loi - bo qua kiem tra cho trong:"
+            echo "$VIRTDF" | sed 's/^/  /'
           fi
-          echo "[PASS] du cho trong cho payload"
 
           # Chi chep file, KHONG chay guest-install.sh o day: image nay chua
-          # boot, chua co systemd. Viec chay do cloud-init lam sau khi boot.
+          # boot, chua co systemd. cloud-init se chay script sau khi boot.
+          # Tar se duoc giai nen BEN TRONG guest (guest-install.sh lam).
           virt-customize -a work.qcow2 \
             --memsize 2048 \
             --copy-in payload:/root/ \
             --run-command "chmod +x /root/payload/guest-install.sh" \
-            --run-command "mv /root/payload/domjudge-src /root/domjudge-src" \
+            --run-command "mv /root/payload/domjudge.tar.gz /root/domjudge.tar.gz" \
             --run-command "mv /root/payload/guest-install.sh /root/guest-install.sh" \
             --run-command "rmdir /root/payload" \
             --no-logfile
 
           echo "Kiem tra file da vao image:"
           virt-ls -a work.qcow2 /root/ || true
-          virt-ls -a work.qcow2 /root/domjudge-src/ 2>/dev/null | head -20 || true
+          virt-ls -al -a work.qcow2 /root/ | grep -E 'domjudge|guest-install' || true
 
       # ---------------------------------------------------------------------
       #  6. CLOUD-INIT: chay guest-install.sh duoi systemd THAT

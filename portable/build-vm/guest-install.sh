@@ -186,11 +186,57 @@ step "4. Build DOMjudge ${DOMJUDGE_VERSION} tu source"
 #   - Git-export tu GitHub           : phai bootstrap truoc
 # -----------------------------------------------------------------------------
 
+# -----------------------------------------------------------------------------
+# Giai nen tarball (neu chua giai nen).
+#
+# Workflow chep /root/domjudge.tar.gz NGUYEN (nen) vao image thay vi giai nen
+# 321 MB / hang nghin file tren runner. Ly do:
+#   - --copy-in mot file 50 MB nhanh hon nhieu so voi hang nghin file nho
+#   - filesystem ben trong image luc chep VAN LA 2.9 GB (resize2fs chi chay
+#     khi cloud-init boot) -> chep it thi an toan hon
+#
+# Ta giai nen o DAY, luc / da duoc cloud-init mo rong len $DISK_SIZE.
+#
+# --strip-components=1: bo qua ten thu muc goc, vi no khac nhau giua 2 nguon:
+#   release domjudge.org : domjudge-9.0.2/   (chu thuong)
+#   GitHub codeload      : DOMjudge-9.0.2/   (chu hoa)
+# -----------------------------------------------------------------------------
+DJ_TARBALL="/root/domjudge.tar.gz"
+
 if [ ! -d "$SRC_DIR" ]; then
-    echo "LOI: khong thay source DOMjudge tai $SRC_DIR" >&2
-    echo "     cloud-init phai giai nen tarball vao $SRC_DIR." >&2
-    exit 1
+    if [ ! -f "$DJ_TARBALL" ]; then
+        {
+            echo ""
+            echo "LOI: khong thay source DOMjudge."
+            echo "     Thieu ca hai:"
+            echo "       - $SRC_DIR           (source da giai nen)"
+            echo "       - $DJ_TARBALL  (tarball nen)"
+            echo ""
+            echo "     Kiem tra buoc 'Chep payload vao image' trong"
+            echo "     build-base-domjudge.yml."
+            echo ""
+            echo "     Noi dung /root:"
+            ls -la /root 2>/dev/null | sed 's/^/       /' || true
+        } >&2
+        exit 1
+    fi
+
+    echo "Chua co source - giai nen $DJ_TARBALL..."
+    echo "Tarball: $(du -h "$DJ_TARBALL" | cut -f1)"
+    echo "Cho trong /: $(df -h / | awk 'NR==2 {print $4}')"
+
+    mkdir -p "$SRC_DIR"
+    if ! tar -xzf "$DJ_TARBALL" --strip-components=1 -C "$SRC_DIR" \
+            >/tmp/lcoj-untar.log 2>&1; then
+        echo "LOI: giai nen tarball that bai. 80 dong cuoi:" >&2
+        tail -80 /tmp/lcoj-untar.log >&2
+        exit 1
+    fi
+    echo "Da giai nen: $(du -sh "$SRC_DIR" | cut -f1), $(find "$SRC_DIR" -type f | wc -l) file"
+else
+    echo "Da co source: $SRC_DIR ($(du -sh "$SRC_DIR" | cut -f1))"
 fi
+
 echo "Source: $SRC_DIR ($(du -sh "$SRC_DIR" | cut -f1))"
 
 # Go phu thuoc build-from-source (them composer/autoconf cho truong hop
@@ -541,9 +587,12 @@ apt-get -y autoremove --purge
 apt-get -y clean
 rm -rf /var/lib/apt/lists/*
 rm -rf /tmp/*
-# Source khong can trong base image (khac voi truoc: step 8 dung judge/,
-# nhung phan do da xong).
+# Source VA tarball khong can trong base image: step 4 va step 8 da dung
+# xong. Tarball ~50 MB, neu de lai se nam trong base image VINH VIEN (bi
+# chep lai moi lan build portable).
 rm -rf "$SRC_DIR"
+rm -f "${DJ_TARBALL:-/root/domjudge.tar.gz}"
+echo "Da xoa source va tarball: con trong / = $(df -h / | awk 'NR==2 {print $4}')"
 find /var/log -type f -name '*.log' -delete 2>/dev/null || true
 find /var/log -type f -name '*.gz' -delete 2>/dev/null || true
 
