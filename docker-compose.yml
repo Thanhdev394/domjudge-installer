@@ -1,0 +1,158 @@
+# =============================================================================
+#  LCOJ — DOMjudge chạy bằng Docker (Windows Docker Desktop / WSL2)
+# =============================================================================
+#  Cài đặt lần đầu:
+#      powershell -ExecutionPolicy Bypass -File .\setup.ps1
+#
+#  Sau khi setup xong, dùng hằng ngày:
+#      docker compose up -d        # bật toàn bộ
+#      docker compose down         # tắt (dữ liệu vẫn còn trong volume)
+#      docker compose logs -f      # xem log
+#
+#  Giao diện LCOJ nằm ở ./custom-ui và được bind-mount vào container:
+#      ./custom-ui/templates  <->  /opt/domjudge/domserver/webapp/templates
+#      ./custom-ui/public     <->  /opt/domjudge/domserver/webapp/public
+#
+#  LƯU Ý QUAN TRỌNG: phải chạy setup.ps1 (hoặc tự chuẩn bị đầy đủ nội dung
+#  cho ./custom-ui) TRƯỚC khi `docker compose up` lần đầu. Nếu bind-mount vào
+#  một thư mục rỗng, container sẽ không thấy templates/public của DOMjudge và
+#  trang web sẽ trắng. setup.ps1 lo việc này giúp bạn.
+# =============================================================================
+
+name: lcoj-domjudge
+
+services:
+
+  # ---------------------------------------------------------------------------
+  #  Database (MariaDB 10.11 LTS)
+  # ---------------------------------------------------------------------------
+  mariadb:
+    image: mariadb:10.11
+    container_name: lcoj-mariadb
+    hostname: mariadb
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root_pass
+      MYSQL_DATABASE: domjudge
+      MYSQL_USER: domjudge
+      MYSQL_PASSWORD: domjudge_pass
+      # Giữ giờ Việt Nam cho các log / timestamp của database.
+      TZ: Asia/Ho_Chi_Minh
+    command:
+      - --max-connections=1000
+      - --max-allowed-packet=1073741824
+      - --innodb-log-file-size=268435456
+    volumes:
+      # Volume có tên (named volume) thay vì bind mount => dữ liệu contest,
+      # submission... không mất khi container bị xoá / tạo lại.
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      # MariaDB 10.11 có sẵn client `mariadb`; dùng socket nội bộ của container
+      # nên không phụ thuộc mật khẩu viết trong file cấu hình.
+      test: ["CMD-SHELL", "mariadb -uroot -p\"$$MYSQL_ROOT_PASSWORD\" -e 'SELECT 1' >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+    networks:
+      - lcoj
+
+  # ---------------------------------------------------------------------------
+  #  DOMserver — giao diện web, API và toàn bộ logic chấm bài
+  # ---------------------------------------------------------------------------
+  domserver:
+    image: domjudge/domserver:latest
+    container_name: lcoj-domserver
+    hostname: domserver
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    ports:
+      # http://localhost:8080  ->  nginx (port 80) trong container
+      - "8080:80"
+    environment:
+      CONTAINER_TIMEZONE: Asia/Ho_Chi_Minh
+
+      # APP_ENV=dev: DOMjudge sẽ KHÔNG cache template Twig và bundle Symfony,
+      # nên mỗi lần sửa file trong ./custom-ui là thấy thay đổi ngay.
+      # Khi đem đi thi thật (offline) nên đổi thành prod cho nhanh và an toàn.
+      APP_ENV: dev
+
+      # Mật khẩu của user `judgehost` — user mà các judgehost dùng để gọi API.
+      # Phải trùng với JUDGEDAEMON_PASSWORD của service judgehost bên dưới.
+      JUDGEDAEMON_PASSWORD: lcoj_judge_secret
+
+      # Thông tin kết nối database (phải khớp với service mariadb ở trên).
+      MYSQL_HOST: mariadb
+      MYSQL_DATABASE: domjudge
+      MYSQL_USER: domjudge
+      MYSQL_PASSWORD: domjudge_pass
+      MYSQL_ROOT_PASSWORD: root_pass
+    volumes:
+      # --- Giao diện LCOJ (sửa file trên Windows là container thấy ngay) ------
+      - ./custom-ui/templates:/opt/domjudge/domserver/webapp/templates
+      - ./custom-ui/public:/opt/domjudge/domserver/webapp/public
+
+      # --- Giữ mật khẩu admin / judgehost giữa các lần khởi động -------------
+      # Image tạo lại các file *.secret mỗi khi container bị tạo mới. Nếu không
+      # giữ thư mục etc, `docker compose down` rồi `up` sẽ làm mất mật khẩu
+      # admin (và lệch mật khẩu judgehost so với database).
+      - domserver-etc:/opt/domjudge/domserver/etc
+      - domserver-var:/opt/domjudge/domserver/webapp/var
+    healthcheck:
+      # nginx + php-fpm đã chạy và API trả lời => domserver sẵn sàng.
+      # (start_period dài vì lần đầu container phải cài schema database.)
+      test: ["CMD-SHELL", "curl -sf http://localhost/api >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 60
+      start_period: 300s
+    networks:
+      - lcoj
+
+  # ---------------------------------------------------------------------------
+  #  Judgehost — nhận bài và chấm (biên dịch + chạy trong sandbox)
+  # ---------------------------------------------------------------------------
+  judgehost:
+    image: domjudge/judgehost:latest
+    container_name: lcoj-judgehost
+    # hostname được dùng làm tên judgehost đăng ký với domserver.
+    hostname: judgedaemon-0
+    restart: unless-stopped
+    depends_on:
+      domserver:
+        condition: service_healthy
+    # Bắt buộc: runguard cần quyền tạo cgroup con và mount sandbox.
+    privileged: true
+    # Bắt buộc trên Windows Docker Desktop / WSL2: dùng chung cgroup namespace
+    # của host để tạo được cgroup /sys/fs/cgroup/domjudge.
+    cgroup: host
+    environment:
+      CONTAINER_TIMEZONE: Asia/Ho_Chi_Minh
+      # Địa chỉ domserver trong mạng nội bộ Docker (KHÔNG tự thêm /api).
+      DOMSERVER_BASEURL: http://domserver/
+      JUDGEDAEMON_USERNAME: judgehost
+      JUDGEDAEMON_PASSWORD: lcoj_judge_secret
+      # Tăng số này nếu chạy nhiều judgehost trên cùng một máy.
+      DAEMON_ID: 0
+    # Không khai báo volume /sys/fs/cgroup vì Docker Desktop (WSL2) không cho
+    # mount lại cgroupfs của host. Nếu bạn chạy repo này trên Linux thật thì
+    # thêm 2 dòng sau vào service này:
+    #   volumes:
+    #     - /sys/fs/cgroup:/sys/fs/cgroup
+    networks:
+      - lcoj
+
+networks:
+  lcoj:
+    name: lcoj
+    driver: bridge
+
+volumes:
+  mariadb-data:
+    name: lcoj-mariadb-data
+  domserver-etc:
+    name: lcoj-domserver-etc
+  domserver-var:
+    name: lcoj-domserver-var
