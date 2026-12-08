@@ -69,6 +69,23 @@ save_log_now() {
 #   Thong bao "that bai tai dong N" ma N sai thi vo dung - va ta da doc
 #   nhieu log cu voi so dong sai. Vi vay phan in thong bao de inline, chi
 #   goi save_log_now (khong can $LINENO) ben trong.
+#
+# ⚠ PHAI KHAI BAO `rc=0` TRUOC TRAP (SC2154).
+#
+#   Shellcheck KHONG coi `rc=$?` nam trong chuoi trap (single-quoted) la mot
+#   phep gan: no phan tich chuoi do nhu lenh chay sau nay, khong theo doi
+#   duoc bien. Ket qua la bao:
+#       guest-install.sh:72:6: warning: rc is referenced but not assigned. [SC2154]
+#   va CI FAIL o buoc "Kiem tra Bash" (shellcheck -S warning).
+#
+#   Chi can khai bao rc=0 o day la het. Gia tri 0 khong anh huong logic:
+#   trap gan lai rc=$? ngay dong dau tien.
+#
+# ⚠ VA KHONG duoc dung truc tiep $? SAU lenh echo dau tien:
+#   $? bi reset boi chinh lenh echo do. Da kiem chung:
+#       trap 'echo "..." ; echo "rc=$?"'  -> in rc=0  (SAI, phai la 1)
+#   Vi vay phai chup vao bien TRUOC KHI in bat cu thu gi.
+rc=0
 trap 'rc=$?; echo "[ERROR] guest-install.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2; echo "[ERROR] exit code: $rc" >&2; save_log_now; if [ -s /root/lcoj-guest-install.log ]; then echo "[ERROR] da luu log sang /root/lcoj-guest-install.log ($(wc -l < /root/lcoj-guest-install.log) dong)" >&2; fi' ERR
 
 # (2) EXIT trap: chay voi MOI duong thoat.
