@@ -370,12 +370,29 @@ jobs:
                   print int(avail/1024); exit
                 }
               }')
-            PAYLOAD_KB=$(du -sk payload | cut -f1)
+            # ⚠ DON VI: AVAIL_KB o tren da chia 1024 (=> MB), nhung
+            # `du -sk` tra ve KB. Truoc day code dung THANG du -sk roi so
+            # voi AVAIL_KB:
+            #     PAYLOAD_KB=56960        <- that ra la KB
+            #     AVAIL_KB  =1983         <- that ra la MB
+            #     [ 1983 -lt 56960 ]      -> LUON dung -> FAIL gia
+            #     "56960 MB > 1983 MB"    <- con so vo ly, 55 GB payload
+            #
+            # Sua: doi ca hai ve cung don vi MB truoc khi so sanh.
+            #   PAYLOAD_MB = ceil(PAYLOAD_KB / 1024) + 200
+            #   +200 la bien an toan: virt-customize khong chi chep 2 file
+            #   payload ma con ghi log, tao thu muc tam, va qcow2 luon phinh
+            #   them mot chut khi ghi. Neu chi so sanh sat qua thi build
+            #   co the het cho giua chung.
+            PAYLOAD_KB=$(du -sk payload | awk '{print $1}')
+            PAYLOAD_MB=$(( (PAYLOAD_KB + 1023) / 1024 + 200 ))
             if [ -n "$AVAIL_KB" ]; then
               echo "Con trong trong image : ${AVAIL_KB} MB"
-              echo "Payload can           : ${PAYLOAD_KB} MB"
-              if [ "$AVAIL_KB" -lt "$PAYLOAD_KB" ]; then
+              echo "Payload raw           : ${PAYLOAD_KB} KB"
+              echo "Payload can (co bien) : ${PAYLOAD_MB} MB"
+              if [ "$AVAIL_KB" -lt "$PAYLOAD_MB" ]; then
                 echo "[FAIL] payload lon hon cho trong con lai cua filesystem"
+                echo "       con trong ${AVAIL_KB} MB < can ${PAYLOAD_MB} MB"
                 echo "       -> tang DISK_SIZE"
                 exit 1
               fi
