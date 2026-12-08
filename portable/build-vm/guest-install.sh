@@ -24,10 +24,61 @@
 # =============================================================================
 set -euo pipefail
 
-# ERR trap: in ra DUNG dong va DUNG lenh da that bai.
-# Trong may ao that, output di vao console + journal, nen thong diep nay la
-# thu duy nhat chi ra loi o dau khi doc log CI.
-trap 'echo "[ERROR] guest-install.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2' ERR
+# -----------------------------------------------------------------------------
+# ERR trap: in ra DUNG dong va DUNG lenh da that bai, VA LUU LOG.
+#
+# ⚠ VI SAO PHAI LUU LOG O DAY (khong chi o buoc 10):
+#
+#   Khi script chet giua chung (vd buoc 8), buoc 10 (don dep) KHONG BAO GIO
+#   CHAY. Nghia la khong co buoc nao copy log sang /root. Workflow se phai
+#   doc thang /var/log/lcoj-guest-install.log.
+#
+#   Nhung file do duoc ghi boi `exec > >(tee -a "$LOG_FILE")` - tee chay BAT
+#   DONG BO. File tren dia LUON TRE hon stdout. Da kiem chung: ghi 5 dong roi
+#   cp ngay -> ban copy chi co 5 dong trong khi goc co 6. Dong BI MAT la dong
+#   MOI NHAT - va khi build FAIL thi dong moi nhat chinh la dong bao loi.
+#   => Log doc duoc se cut dung cho quan trong nhat.
+#
+#   Vi vay trap phai: (1) cho tee bat kip, (2) copy log sang /root.
+#   Dung $LOG_FILE duoc dinh nghia SAU trap nay, nen trong trap phai dung
+#   duong dan truc tiep thay vi bien (trap chay luc that bai, luc do bien
+#   da duoc gan - nhung de an toan cu dung literal).
+# -----------------------------------------------------------------------------
+LOG_FILE_FIXED=/var/log/lcoj-guest-install.log
+
+# Luu log xuong /root. Dung chung cho ca ERR trap va EXIT trap.
+save_log_now() {
+    # sync khong day duoc du lieu dang nam trong pipe cua tee, nhung sleep
+    # ngan du de tee xu ly not buffer cua no (da kiem chung thuc te).
+    sync
+    sleep 1
+    [ -s "$LOG_FILE_FIXED" ] || return 0
+    cp -f "$LOG_FILE_FIXED" /root/lcoj-guest-install.log 2>/dev/null || return 0
+    sync
+}
+
+# (1) ERR trap: in ra DUNG dong va DUNG lenh da that bai.
+log_report_error() {
+    local rc=$?
+    echo "[ERROR] guest-install.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2
+    echo "[ERROR] exit code: $rc" >&2
+    save_log_now
+    if [ -s /root/lcoj-guest-install.log ]; then
+        echo "[ERROR] da luu log sang /root/lcoj-guest-install.log ($(wc -l < /root/lcoj-guest-install.log) dong)" >&2
+    fi
+}
+trap log_report_error ERR
+
+# (2) EXIT trap: chay voi MOI duong thoat.
+#
+# ⚠ VI SAO CAN CA EXIT TRAP KHI DA CO ERR TRAP:
+#   `exit 1` TUONG MINH (co 62 cho trong script nay) KHONG kich hoat ERR trap.
+#   Da kiem chung: script ket thuc bang `exit 1`, ERR trap khong chay, log
+#   khong duoc luu. Ma phan lon nhanh loi cua script ta deu ket thuc bang
+#   `exit 1` sau khi in thong bao ro rang.
+#   EXIT trap chay trong MOI truong hop (het lenh, exit N, loi) => log luon
+#   duoc luu, ke ca khi buoc 10 (don dep) khong bao gio chay toi.
+trap save_log_now EXIT
 
 # -----------------------------------------------------------------------------
 # Stream log ra CA console lan file.
@@ -1266,7 +1317,7 @@ RA_SECRET="${DJ_VERSION_ETC}/restapi.secret"
 RA_SECRET_JUDGE="${DJ_VERSION_ETC}/restapi.secret"
 
 if [ -f "$RA_SECRET" ]; then
-    echo "Truoc khi sua:"; cat "$RA_SECRET"
+    echo "Truoc khi sua:"; cat "$RA_SECRET" 2>/dev/null || true
     awk 'BEGIN{FS="[ \t]+";OFS="\t"}
          /^[[:space:]]*#/ {print; next}
          NF>=4 {print $1, "http://localhost/api/", $3, $4; next}
@@ -1274,7 +1325,7 @@ if [ -f "$RA_SECRET" ]; then
     mv "${RA_SECRET}.new" "$RA_SECRET"
     chown root:domjudge "$RA_SECRET" 2>/dev/null || true
     chmod 0640 "$RA_SECRET"
-    echo "Sau khi sua:"; cat "$RA_SECRET"
+    echo "Sau khi sua:"; cat "$RA_SECRET" 2>/dev/null || true
 else
     echo "CANH BAO: khong thay $RA_SECRET" >&2
 fi
@@ -1630,10 +1681,15 @@ for u in create-cgroups.service domjudge-judgedaemon@.service; do
     fi
 done
 
+# || true: day la buoc IN THONG TIN, khong phai kiem tra. Duoi `set -eo
+# pipefail`, mot grep khong match se lam ca pipeline tra 1 => script chet chi
+# vi khong in duoc dong nao. Da kiem chung: exit=1, khong in dong tiep theo.
 echo "--- create-cgroups.service ---"
-grep -E 'ExecStart|WantedBy' /etc/systemd/system/create-cgroups.service | sed 's/^/  /'
+grep -E 'ExecStart|WantedBy' /etc/systemd/system/create-cgroups.service \
+    2>/dev/null | sed 's/^/  /' || true
 echo "--- domjudge-judgedaemon@.service ---"
-grep -E 'ExecStart|^User=|WantedBy' /etc/systemd/system/domjudge-judgedaemon@.service | sed 's/^/  /'
+grep -E 'ExecStart|^User=|WantedBy' /etc/systemd/system/domjudge-judgedaemon@.service \
+    2>/dev/null | sed 's/^/  /' || true
 
 # ⚠ Duoi `set -e` (dong 25), BAT KY lenh nao tra khac 0 deu lam chet script.
 # `systemctl` co the fail vi nhieu ly do chinh dang (unit loi, dbus chua san,
@@ -1746,7 +1802,8 @@ else
     fi
 
     echo "--- $GRUB_FILE ---"
-    grep '^GRUB_CMDLINE_LINUX' "$GRUB_FILE" | sed 's/^/  /'
+    # || true: in thong tin, khong phai kiem tra (xem giai thich o buoc 8.3).
+    grep '^GRUB_CMDLINE_LINUX' "$GRUB_FILE" 2>/dev/null | sed 's/^/  /' || true
 
     # update-grub sinh /boot/grub/grub.cfg tu cac file tren.
     if update-grub >/tmp/lcoj-update-grub.log 2>&1; then
@@ -1843,19 +1900,48 @@ echo "Da xoa source va tarball: con trong / = $(df -h / | awk 'NR==2 {print $4}'
 #   doc bang virt-cat o buoc sau. Ket qua: build thanh cong nhung khong
 #   con log de doi chieu, va khi FAIL thi mat toan bo bang chung.
 #
-# Dung -not -name de loai tru file cua ta ra, va luon copy sang /root
-# (noi khong bi don dep) TRUOC khi xoa.
-cp -f /var/log/lcoj-guest-install.log /root/lcoj-guest-install.log \
-    2>/dev/null || true
-
+# Dung -not -name de loai tru file cua ta ra.
 find /var/log -type f -name '*.log' \
     -not -name 'lcoj-guest-install.log' -delete 2>/dev/null || true
 find /var/log -type f -name '*.gz' -delete 2>/dev/null || true
 
-# Copy lai lan nua SAU khi don dep, de chac chan ban trong /root la moi nhat
-# (va con nguyen ca khi /var/log bi xoa).
-cp -f /var/log/lcoj-guest-install.log /root/lcoj-guest-install.log \
-    2>/dev/null || true
+# -----------------------------------------------------------------------------
+# ⚠ LOG CO THE BI CHUP THIEU DONG CUOI - PHAI XU LY DUNG
+#
+# `exec > >(tee -a "$LOG_FILE") 2>&1` (dong 47) chay tee BAT DONG BO trong
+# mot subshell. When script ghi ra stdout, tee moi doc va ghi vao file. Nghia
+# la file tren dia LUON TRE hon stdout mot chut.
+#
+# Da kiem chung: cp file log ngay sau khi ghi 5 dong -> ban copy chi co 5
+# dong trong khi file goc da co 6. Dong BI MAT chinh la dong MOI NHAT - ma
+# khi build FAIL thi dong moi nhat lai chinh la dong bao loi.
+#
+# VI VAY: khong the chi `cp` roi tin. Phai:
+#   1. cho tee bat kip (sync + sleep ngan)
+#   2. cp, roi doi chieu so dong; neu thieu thi cho va cp lai
+# -----------------------------------------------------------------------------
+
+# Cho tee ghi het ra dia truoc khi chup.
+sync
+sleep 1
+
+cp -f "$LOG_FILE" /root/lcoj-guest-install.log 2>/dev/null || true
+
+# Doi chieu: neu ban copy ngan hon ban goc thi tee chua ghi kip -> thu lai.
+# (Toi da 5 lan, moi lan cho 0.5s; khong bao gio treo vo han.)
+for attempt in 1 2 3 4 5; do
+    SRC_LINES=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
+    DST_LINES=$(wc -l < /root/lcoj-guest-install.log 2>/dev/null || echo 0)
+    if [ "$DST_LINES" -ge "$SRC_LINES" ] 2>/dev/null; then
+        break
+    fi
+    echo "[guest-install] log tren dia chua day du ($DST_LINES/$SRC_LINES dong)," >&2
+    echo "                 cho tee ghi tiep (lan ${attempt}/5)..." >&2
+    sleep 0.5
+    sync
+    cp -f "$LOG_FILE" /root/lcoj-guest-install.log 2>/dev/null || true
+done
+
 if [ -s /root/lcoj-guest-install.log ]; then
     echo "[OK] log da luu tai /root/lcoj-guest-install.log ($(wc -l < /root/lcoj-guest-install.log) dong)"
 else
@@ -1894,4 +1980,11 @@ echo ""
 echo "############################################################"
 echo "## CAI DAT BASE IMAGE HOAN TAT"
 echo "############################################################"
-cat /root/BASE-DOMJUDGE-THONG-TIN.txt
+# || true: day la lenh CUOI CUNG cua script. Neu `cat` loi vi ly do gi do
+# (file bi xoa, quyen), script se tra ve 1 va workflow bao FAIL du MOI THU
+# da cai dat xong. Chi la in thong tin -> khong duoc phep lam hong ket qua.
+cat /root/BASE-DOMJUDGE-THONG-TIN.txt 2>/dev/null || true
+
+# Khang dinh thanh cong: dong nay PHAI la output cuoi cung. Workflow grep
+# 'CAI DAT BASE IMAGE HOAN TAT' trong log de xac dinh thanh cong.
+exit 0
