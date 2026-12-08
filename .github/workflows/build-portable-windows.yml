@@ -277,6 +277,41 @@ jobs:
       # ---------------------------------------------------------------------
       #  4. BUILD MAY AO
       # ---------------------------------------------------------------------
+      # supermin phai DOC kernel cua host (/boot/vmlinuz-*) de dung appliance
+      # libguestfs. Tren runner Ubuntu file nay la 0600 root:root -> user
+      # 'runner' khong doc duoc va supermin chet:
+      #   virt-customize: error: libguestfs error: /usr/bin/supermin exited
+      #   with error status 1
+      # Chmod 0644 TRUOC moi thu cua libguestfs (ke ca libguestfs-test-tool).
+      - name: Mo quyen doc kernel host cho supermin
+        run: |
+          set -euo pipefail
+          echo "Truoc khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+          sudo chmod 0644 /boot/vmlinuz-* 2>/dev/null || true
+          echo "Sau khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+          # Fail som neu van khong doc duoc, thay vi de supermin chet mo ho.
+          for k in /boot/vmlinuz-*; do
+            [ -e "$k" ] || continue
+            if [ ! -r "$k" ]; then
+              echo "[FAIL] van khong doc duoc $k"
+              exit 1
+            fi
+          done
+          echo "[PASS] kernel host doc duoc boi user $(id -un)"
+
+      # Chay TRUOC khi build that: neu libguestfs khong dung duoc appliance thi
+      # fail ngay trong ~2 phut, khong phai sau 1 gio build.
+      - name: Kiem tra nhanh libguestfs (appliance)
+        env:
+          LIBGUESTFS_BACKEND: direct
+          LIBGUESTFS_MEMSIZE: '2048'
+        run: |
+          set -euo pipefail
+          chmod +x portable/build-vm/*.sh
+          ./portable/build-vm/build-domjudge-vm.sh --check
+
       - name: Build may ao DOMjudge
         env:
           LIBGUESTFS_BACKEND: direct
