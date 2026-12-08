@@ -188,6 +188,15 @@ jobs:
           shellcheck -S warning -f gcc portable/build-vm/*.sh
           echo "[PASS] shellcheck"
 
+      # --format phai dung TRUOC -a, neu khong virt-customize bao
+      #   "error: --format parameter must appear before -a parameter"
+      # va khong lam gi. Loi nay tung lam mat mot lan chay ~15 phut.
+      - name: Kiem tra thu tu tham so libguestfs
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 tools/check-libguestfs-args.py \
+            portable/build-vm/build-domjudge-vm.sh
+
       - name: Kiem tra bash -n
         run: |
           for f in portable/build-vm/*.sh; do

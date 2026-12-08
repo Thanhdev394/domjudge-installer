@@ -264,7 +264,9 @@ appliance_selftest() {
         probe="$(mktemp -u -t lcoj-probe-XXXXXX.qcow2)"
         qemu-img create -f qcow2 "$probe" 64M >/dev/null
         # --no-network: khong can mang cho buoc thu; --format qcow2 cho ro rang
-        virt-customize -a "$probe" --format qcow2 --no-network --run-command true
+        # --format PHAI dung TRUOC -a: virt-customize bao
+        #   "error: --format parameter must appear before -a parameter"
+        virt-customize --format qcow2 -a "$probe" --no-network --run-command true
         local rc=$?
         rm -f "$probe"
         return $rc
@@ -300,7 +302,7 @@ if [ "$CHECK_ONLY" = "1" ]; then
 
     NET_LOG="$WORK_DIR/netcheck.log"
     # --no-logfile: khong ghi log vao guest; ta chi can stdout
-    if virt-customize -a "$CHECK_IMG" --format qcow2 \
+    if virt-customize --format qcow2 -a "$CHECK_IMG" \
             --run-command 'ip -brief a; echo "---"; cat /etc/resolv.conf; echo "---"; getent hosts deb.debian.org && echo DNS_OK' \
             >"$NET_LOG" 2>&1; then
         echo "  appliance boot duoc"
