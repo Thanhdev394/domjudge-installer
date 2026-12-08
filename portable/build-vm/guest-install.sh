@@ -1521,10 +1521,43 @@ sed "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
     "${JUDGE_SRC}/create-cgroups.service.in" \
     > /etc/systemd/system/create-cgroups.service
 
+# Substitution cho domjudge-judgedaemon@.service.
+#
+# Template upstream (judge/domjudge-judgedaemon@.service.in) chua BON placeholder:
+#     @RUNUSER@        - dong 7, trong comment: "@RUNUSER@-0, @RUNUSER@-1, etc."
+#     @judgehost_bindir@
+#     @DOMJUDGE_USER@
+#     (va @RUNGROUP@ o mot so phien ban)
+#
+# Makefile cua upstream thay chung bang macro substconfigvars (paths.mk.in),
+# trong do CO dong:
+#     -e 's,@RUNUSER[@],@RUNUSER@,g'
+#     -e 's,@RUNGROUP[@],@RUNGROUP@,g'
+#
+# Ban sua cu cua ta chi thay @judgehost_bindir@ va @DOMJUDGE_USER@, bo sot
+# @RUNUSER@. Ket qua: service file con nguyen "@RUNUSER@-0" trong comment,
+# roi buoc kiem tra placeholder ben duoi bat duoc va exit 1 -> hong ca build
+# o buoc 8 (dung trieu chung trong log).
+#
+# SUA: thay du ca bon placeholder nhu upstream.
+# RUNUSER tren Debian 12 = "domjudge" (user ma DOMjudge chay judgedaemon).
+# RUNGROUP = "nogroup" (khop gid=65534 cua domjudge-run-* trong log).
 sed -e "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
     -e 's|@DOMJUDGE_USER@|domjudge|g' \
+    -e 's|@RUNUSER@|domjudge|g' \
+    -e 's|@RUNGROUP@|nogroup|g' \
     "${JUDGE_SRC}/domjudge-judgedaemon@.service.in" \
     > /etc/systemd/system/domjudge-judgedaemon@.service
+
+# Khang dinh: KHONG con placeholder nao trong file vua sinh. Dat ngay sau
+# sed de neu con thi bao loi tai cho, khong phai doi den cuoi buoc.
+if grep -qE '@[A-Za-z_]+@' /etc/systemd/system/domjudge-judgedaemon@.service; then
+    echo "LOI: sed chua thay het placeholder trong domjudge-judgedaemon@.service:" >&2
+    grep -nE '@[A-Za-z_]+@' /etc/systemd/system/domjudge-judgedaemon@.service \
+        | sed 's/^/     /' >&2
+    exit 1
+fi
+
 
 # Them [Install] vao judgedaemon@.service (template goc thieu).
 if ! grep -q '^\[Install\]' /etc/systemd/system/domjudge-judgedaemon@.service; then
@@ -1542,10 +1575,19 @@ cp -f "${JUDGE_SRC}/domjudge-judgehost.target" \
     /etc/systemd/system/domjudge-judgehost.target
 
 # Kiem tra placeholder con sot lai -> service se hong.
+#
+# CHI xet cac dong CO HIEU LUC. Placeholder nam trong comment (# ...) khong
+# lam hong unit file: systemd bo qua comment. Truoc day ta grep ca file nen
+# bat nham comment va bao loi gia; nguoc lai neu chi loai comment ma placeholder
+# van nam trong ExecStart thi phai chet. Vi vay:
+#   - bo qua dong bat dau bang #  va dong trong
+#   - con placeholder o bat ky dong nao khac => LOI THAT, exit 1
 for u in create-cgroups.service domjudge-judgedaemon@.service; do
-    if grep -qE '@[A-Za-z_]+@' "/etc/systemd/system/$u"; then
-        echo "LOI: /etc/systemd/system/$u con placeholder chua thay:" >&2
-        grep -nE '@[A-Za-z_]+@' "/etc/systemd/system/$u" | sed 's/^/     /' >&2
+    BAD=$(grep -vE '^[[:space:]]*(#|$)' "/etc/systemd/system/$u" \
+          | grep -nE '@[A-Za-z_]+@' || true)
+    if [ -n "$BAD" ]; then
+        echo "LOI: /etc/systemd/system/$u con placeholder o dong co hieu luc:" >&2
+        printf '%s\n' "$BAD" | sed 's/^/     /' >&2
         exit 1
     fi
 done
