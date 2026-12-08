@@ -77,8 +77,14 @@ else
     echo "binh thuong tren GitHub Actions runner."
 fi
 
+# BACKEND=direct: libguestfs goi thang qemu-system-x86_64, khong qua libvirt.
+# TUYET DOI KHONG dat LIBGUESTFS_HV: bien nay la DUONG DAN TOI BINARY hypervisor
+# (vd /usr/bin/qemu-system-x86_64), KHONG phai ten backend. Dat nham
+# LIBGUESTFS_HV=direct se lam libguestfs bao loi kieu
+#   "libguestfs: error: direct: command not found" / khong tim thay hypervisor
+# va toan bo virt-customize that bai. Ta chi dat duy nhat BACKEND.
 export LIBGUESTFS_BACKEND=direct
-export LIBGUESTFS_HV=direct
+unset LIBGUESTFS_HV || true
 
 # ------------------------------------------------------------------ thu muc tam
 WORK_DIR="$(mktemp -d -t lcoj-vm-XXXXXX)"
