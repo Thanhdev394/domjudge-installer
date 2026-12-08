@@ -111,6 +111,34 @@ jobs:
             echo "Build van chay nhung bang TCG - co the rat lau (2-4 tieng)."
           fi
 
+          # -----------------------------------------------------------------
+          # supermin PHAI doc duoc kernel cua host (/boot/vmlinuz-*) de dung
+          # appliance cua libguestfs. Tren runner GitHub Actions, cac file nay
+          # la 0600 root:root, nen khi virt-resize / virt-customize chay bang
+          # user 'runner' thi supermin chet voi:
+          #
+          #     virt-resize: error: libguestfs error:
+          #         /usr/bin/supermin exited with error status 1
+          #
+          # Loi nay Mo HO (khong he noi "permission"), rat de mat thoi gian.
+          # Mo quyen ngay tai day, va FAIL SOM neu van khong doc duoc.
+          # -----------------------------------------------------------------
+          echo "=== Quyen doc kernel host cho supermin ==="
+          echo "Truoc khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+          sudo chmod 0644 /boot/vmlinuz-* 2>/dev/null || true
+          echo "Sau khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+
+          for k in /boot/vmlinuz-*; do
+            [ -e "$k" ] || continue
+            if [ ! -r "$k" ]; then
+              echo "[FAIL] van khong doc duoc $k (run boi $(id -un))"
+              exit 1
+            fi
+          done
+          echo "[PASS] kernel host doc duoc boi user $(id -un)"
+
           # Kiem tra cloud-localds co that su duoc cai
           command -v cloud-localds && cloud-localds --help 2>&1 | head -3
 
@@ -194,13 +222,42 @@ jobs:
       - name: Mo rong dia len ${{ inputs.disk_size }}
         run: |
           set -euo pipefail
-          # qemu-img resize CHI mo rong container qcow2, KHONG dung toi
-          # partition ben trong. /dev/sda1 van 2.9 GB -> apt lam day dia.
-          # virt-resize mo rong THAT SU partition + filesystem.
-          qemu-img create -f qcow2 -o preallocation=metadata work.qcow2 "$DISK_SIZE" >/dev/null
-          virt-resize --expand /dev/sda1 base-debian.qcow2 work.qcow2
-          qemu-img info work.qcow2
-          virt-filesystems -a work.qcow2 --all --long -h
+
+          # -----------------------------------------------------------------
+          # Dung qemu-img resize, KHONG dung virt-resize.
+          #
+          # LY DO (khac hoan toan kien truc CU):
+          #   Thoi virt-customize-chroot, guest KHONG BAO GIO boot, nen
+          #   `x-systemd.growfs` trong /etc/fstab khong chay -> phai mo rong
+          #   partition bang virt-resize truoc.
+          #
+          #   Bay gio ta BOOT THAT bang QEMU + KVM. Debian 12 cloud image co
+          #   san cloud-init + growpart, tu mo rong partition va resize2fs
+          #   ngay lan boot dau. Nen chi can mo rong CONTAINER qcow2:
+          #       qemu-img resize   -> nhanh (giay), khong can supermin
+          #
+          #   Loi ich phu: bo duoc virt-resize, tuc la bo luon mot cho co the
+          #   chet vi supermin/kernel permission.
+          # -----------------------------------------------------------------
+          cp --sparse=always base-debian.qcow2 work.qcow2
+
+          echo "Truoc khi resize:"
+          qemu-img info work.qcow2 | sed -n '1,6p'
+
+          qemu-img resize work.qcow2 "$DISK_SIZE"
+
+          echo "Sau khi resize:"
+          qemu-img info work.qcow2 | sed -n '1,6p'
+
+          # Xac nhan container da dung kich thuoc (cloud-init se lo phan con lai)
+          VIRT_SIZE=$(qemu-img info --output=json work.qcow2 \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])')
+          echo "virtual-size = $VIRT_SIZE bytes ($((VIRT_SIZE/1024/1024/1024)) G)"
+          if [ "$VIRT_SIZE" -lt 20000000000 ]; then
+            echo "[FAIL] virtual-size nho hon 20G - resize khong co tac dung"
+            exit 1
+          fi
+          echo "[PASS] container da la $DISK_SIZE - cloud-init se growpart+resize2fs khi boot"
 
       # ---------------------------------------------------------------------
       #  5. CHEP PAYLOAD VAO IMAGE (khong chay lenh nao trong guest)
@@ -223,6 +280,28 @@ jobs:
           cp -a src/domjudge-src payload/domjudge-src
           cp -a portable/build-vm/guest-install.sh payload/
           du -sh payload
+
+          # -----------------------------------------------------------------
+          # CANH BAO THAT: luc nay filesystem ben trong image VAN LA 2.9 GB.
+          # qemu-img resize chi mo rong container; resize2fs chi chay khi
+          # cloud-init boot lan dau. virt-customize ghi THANG vao filesystem
+          # 2.9 GB do -> neu payload qua lon thi "No space left on device".
+          #
+          # Payload ~66 MB nen lot, nhung ta kiem tra DUNG LUONG CON TRONG
+          # de fail som voi thong bao ro rang thay vi loi libguestfs mo ho.
+          # -----------------------------------------------------------------
+          AVAIL_KB=$(virt-df -a work.qcow2 --csv / 2>/dev/null \
+            | awk -F, 'NR==2 {gsub(/ /,"",$4); print int($4/1024)}')
+          PAYLOAD_KB=$(du -sk payload | cut -f1)
+          echo "Con trong trong image : ${AVAIL_KB:-?} MB"
+          echo "Payload can           : ${PAYLOAD_KB} MB"
+          if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt $((PAYLOAD_KB * 3)) ]; then
+            echo "[FAIL] khong du cho trong: can it nhat 3x payload (${PAYLOAD_KB} MB)"
+            echo "       con trong chi ${AVAIL_KB} MB"
+            echo "       -> tang DISK_SIZE, hoac boot mot lan de resize2fs chay truoc"
+            exit 1
+          fi
+          echo "[PASS] du cho trong cho payload"
 
           # Chi chep file, KHONG chay guest-install.sh o day: image nay chua
           # boot, chua co systemd. Viec chay do cloud-init lam sau khi boot.

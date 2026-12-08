@@ -114,6 +114,35 @@ jobs:
           # python3-yaml cung cap PyYAML cho /usr/bin/python3.
           # LUU Y: goi venv tao o buoc sau KHONG ke thua site-packages nay.
 
+          # -----------------------------------------------------------------
+          # supermin PHAI doc duoc kernel cua host (/boot/vmlinuz-*) de dung
+          # appliance libguestfs. Tren runner GitHub Actions file nay la
+          # 0600 root:root -> user 'runner' khong doc duoc va supermin chet:
+          #
+          #     virt-customize: error: libguestfs error:
+          #         /usr/bin/supermin exited with error status 1
+          #
+          # Loi Mo HO (khong noi "permission") nen rat de mat thoi gian.
+          # Mo quyen NGAY sau khi cai libguestfs-tools va FAIL SOM neu van
+          # khong doc duoc - truoc khi tai QEMU (~166 MB) hay base image
+          # (~1 GB).
+          # -----------------------------------------------------------------
+          echo "=== Quyen doc kernel host cho supermin ==="
+          echo "Truoc khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+          sudo chmod 0644 /boot/vmlinuz-* 2>/dev/null || true
+          echo "Sau khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+
+          for k in /boot/vmlinuz-*; do
+            [ -e "$k" ] || continue
+            if [ ! -r "$k" ]; then
+              echo "[FAIL] van khong doc duoc $k (run boi $(id -un))"
+              exit 1
+            fi
+          done
+          echo "[PASS] kernel host doc duoc boi user $(id -un)"
+
           # /dev/kvm CO san tren runner nhung quyen la 0660 root:kvm, va user
           # 'runner' khong thuoc group 'kvm'. Khi do QEMU bao
           #     Could not access KVM kernel module: Permission denied
@@ -319,21 +348,14 @@ jobs:
       # ---------------------------------------------------------------------
       #  4. BUILD MAY AO
       # ---------------------------------------------------------------------
-      # supermin phai DOC kernel cua host (/boot/vmlinuz-*) de dung appliance
-      # libguestfs. Tren runner Ubuntu file nay la 0600 root:root -> user
-      # 'runner' khong doc duoc va supermin chet:
-      #   virt-customize: error: libguestfs error: /usr/bin/supermin exited
-      #   with error status 1
-      # Chmod 0644 TRUOC moi thu cua libguestfs (ke ca libguestfs-test-tool).
-      - name: Mo quyen doc kernel host cho supermin
+      # Da chmod 0644 /boot/vmlinuz-* ngay sau khi cai libguestfs-tools.
+      # Buoc nay chi XAC NHAN LAI: mot so runner/tinh huong (image moi, hoac
+      # cache khong dung) co the tra quyen ve 0600. Re-chmod o day re hon
+      # nhieu so voi viec supermin chet giua luc virt-customize.
+      - name: Xac nhan quyen doc kernel host (truoc virt-customize)
         run: |
           set -euo pipefail
-          echo "Truoc khi sua:"
-          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
           sudo chmod 0644 /boot/vmlinuz-* 2>/dev/null || true
-          echo "Sau khi sua:"
-          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
-          # Fail som neu van khong doc duoc, thay vi de supermin chet mo ho.
           for k in /boot/vmlinuz-*; do
             [ -e "$k" ] || continue
             if [ ! -r "$k" ]; then
