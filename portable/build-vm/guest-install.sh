@@ -29,14 +29,35 @@ set -euo pipefail
 # thu duy nhat chi ra loi o dau khi doc log CI.
 trap 'echo "[ERROR] guest-install.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2' ERR
 
+# -----------------------------------------------------------------------------
+# Stream log ra CA console lan file.
+#
+# Truoc day cloud-init redirect toan bo output vao /var/log/... -> khi script
+# chet, serial console chi con dong "RC=1" va khong co manh thong tin nao.
+#
+# exec + process substitution: moi dong di ra stdout se duoc tee ra ca console
+# (serial ttyS0, do cloud-init noi vao) va file. Log file van day du de
+# buoc sau doc lai va upload artifact.
+#
+# Neu /var/log khong ghi duoc (vd chay trong moi truong la), bo qua viec tee
+# chu khong lam chet script.
+# -----------------------------------------------------------------------------
+LOG_FILE=/var/log/lcoj-guest-install.log
+if ( : >>"$LOG_FILE" ) 2>/dev/null; then
+    exec > >(tee -a "$LOG_FILE") 2>&1
+    echo "[guest-install] Log: console + $LOG_FILE"
+else
+    echo "[guest-install] CANH BAO: khong ghi duoc $LOG_FILE - chi log ra console"
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C
 
 DOMJUDGE_VERSION="${DOMJUDGE_VERSION:-9.0.2}"
 DJ_VERSION_ETC="/etc/domjudge"
 WEBAPP_DIR="/usr/share/domjudge/webapp"
-PAYLOAD="/root/lcoj"
 SRC_DIR="/root/domjudge-src"
+TARBALL="/root/domjudge.tar.gz"
 
 step() {
     echo ""
@@ -77,12 +98,47 @@ if [ "$(ps -p 1 -o comm= 2>/dev/null || echo '?')" != "systemd" ]; then
 fi
 echo "systemd: OK (PID 1 = $(ps -p 1 -o comm=))"
 
-# Kiem tra payload - bao loi RO RANG thay vi de apt/curl that bai mo ho.
-if [ ! -d "$PAYLOAD" ]; then
-    echo "LOI: khong thay $PAYLOAD. cloud-init phai chep payload vao day truoc." >&2
+# -----------------------------------------------------------------------------
+# Kiem tra payload.
+#
+# DAY TUNG LA NGUYEN NHAN BUILD CHET SAU 22ms:
+#   Code cu doi thu muc $PAYLOAD = /root/lcoj, nhung buoc "Chep payload vao
+#   image" KHONG tao thu muc do - no chep thang /root/domjudge.tar.gz va
+#   /root/guest-install.sh. Ket qua: exit 1 ngay tai day, ma output lai bi
+#   redirect vao file nen khong ai thay thong bao.
+#
+# Gio kiem tra DUNG nhung gi workflow that su dat vao /root.
+# -----------------------------------------------------------------------------
+echo "Noi dung /root:"
+# '|| true': neu /root khong doc duoc thi IN ra va TIEP TUC, de thong bao
+# loi ben duoi (nguyen nhan that) van duoc in. Khong co '|| true' thi
+# set -e se giet script ngay tai day voi mot thong bao vo nghia.
+ls -la /root 2>&1 | sed 's/^/  /' || true
+
+MISSING=0
+for f in "$TARBALL" /root/guest-install.sh; do
+    if [ -e "$f" ]; then
+        echo "  [OK]   $f ($(du -h "$f" | cut -f1))"
+    else
+        echo "  [THIEU] $f"
+        MISSING=1
+    fi
+done
+
+if [ "$MISSING" -ne 0 ]; then
+    {
+        echo ""
+        echo "LOI: thieu file payload trong /root."
+        echo ""
+        echo "     Workflow phai chep vao /root/:"
+        echo "       - domjudge.tar.gz     (tarball nguon DOMjudge)"
+        echo "       - guest-install.sh    (chinh script nay)"
+        echo ""
+        echo "     Kiem tra buoc 'Chep payload vao image' trong"
+        echo "     build-base-domjudge.yml."
+    } >&2
     exit 1
 fi
-echo "Payload : $(du -sh "$PAYLOAD" | cut -f1)"
 
 # -----------------------------------------------------------------------------
 step "1. Cho mang san sang (cloud-init co the chay rat som)"
@@ -201,7 +257,7 @@ step "4. Build DOMjudge ${DOMJUDGE_VERSION} tu source"
 #   release domjudge.org : domjudge-9.0.2/   (chu thuong)
 #   GitHub codeload      : DOMjudge-9.0.2/   (chu hoa)
 # -----------------------------------------------------------------------------
-DJ_TARBALL="/root/domjudge.tar.gz"
+DJ_TARBALL="$TARBALL"
 
 if [ ! -d "$SRC_DIR" ]; then
     if [ ! -f "$DJ_TARBALL" ]; then
@@ -365,7 +421,7 @@ if [ ! -f "${DJ_VERSION_ETC}/dbpasswords.secret" ]; then
     dj_setup_database genpass
 fi
 
-ls -la "${DJ_VERSION_ETC}/" | sed 's/^/  /'
+ls -la "${DJ_VERSION_ETC}/" 2>&1 | sed 's/^/  /' || true
 
 echo "Chay dj_setup_database install..."
 # -u root: MariaDB local root dung unix_socket auth -> khong can mat khau.
