@@ -30,6 +30,10 @@ DOMJUDGE_VERSION="${DOMJUDGE_VERSION:-9.0.2}"
 CHECK_ONLY="${CHECK_ONLY:-0}"
 
 IMAGE_URL="https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
+# Cache base image giua cac buoc trong cung job (buoc --check va buoc build
+# deu can no). GitHub Actions khong giu /tmp giua cac job, nhung trong CUNG
+# mot job thi co -> dat o RUNNER_TEMP de tranh tai 340 MB hai lan.
+BASE_IMAGE_CACHE="${RUNNER_TEMP:-/var/tmp}/lcoj-debian-base.qcow2"
 SRC_TARBALL="https://codeload.github.com/DOMjudge/domjudge/tar.gz/refs/tags/${DOMJUDGE_VERSION}"
 
 usage() {
@@ -80,14 +84,74 @@ fi
 log() { echo ""; echo ">>> $*"; }
 
 # ------------------------------------------------------------------ che do KVM
-if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-    ACCEL="kvm"
-    echo "Phat hien /dev/kvm -> dung tang toc phan cung (nhanh)."
-else
-    ACCEL="tcg"
-    echo "KHONG co /dev/kvm -> dung TCG (phan mem, cham). Day la truong hop"
-    echo "binh thuong tren GitHub Actions runner."
+# TREN RUNNER: /dev/kvm CO TON TAI nhung quyen la 0660 root:kvm, va user
+# 'runner' khong thuoc group 'kvm'. Vi vay '[ -r /dev/kvm ]' tra FALSE du
+# thiet bi co that -> truoc day ta luon chay TCG (cham gap nhieu lan).
+#
+# Cach xu ly: neu chua truy cap duoc thi thu cap quyen, tu nhat:
+#   1. Thu mo quyen 0666 (khong can root: ta dang la chu so huu? khong - nen
+#      thu sudo).
+#   2. Neu khong duoc, thu them user vao group kvm (can dang nhap lai de co
+#      hieu luc -> khong dung duoc trong cung job, nen chi ghi nhan).
+#   3. Kiem tra lai bang cach THU THAT: tao mot may ao nho va cho no chay.
+#      Quyen doc file khong du de ket luan - phai thu mo that su.
+kvm_usable() {
+    # (-r) la chua du: group kvm 0660 van cho -r sai voi user ngoai group.
+    # Thay vao do thu mo that: qemu-system-x86_64 voi accel=kvm.
+    if [ ! -e /dev/kvm ]; then
+        return 1
+    fi
+    timeout 20 qemu-system-x86_64 -accel kvm -machine none -nographic \
+            -nodefaults </dev/null >/dev/null 2>&1
+}
+
+if [ -e /dev/kvm ]; then
+    echo "/dev/kvm co ton tai: $(ls -l /dev/kvm)"
+    echo "User hien tai: $(id -un) ($(id -u)); group: $(id -Gn | tr ' ' ',')"
 fi
+
+if kvm_usable; then
+    ACCEL="kvm"
+    echo "Phat hien /dev/kvm dung duoc -> tang toc phan cung (nhanh)."
+else
+    if [ -e /dev/kvm ]; then
+        echo "/dev/kvm co nhung CHUA dung duoc (thuong do khong thuoc group kvm)."
+        echo "Thu cap quyen..."
+
+        # (1) chmod 0666 /dev/kvm
+        if sudo -n true 2>/dev/null; then
+            sudo chmod 0666 /dev/kvm 2>/dev/null || true
+            if kvm_usable; then
+                ACCEL="kvm"
+                echo "  -> da chmod 0666 /dev/kvm: dung duoc KVM."
+            else
+                echo "  -> chmod 0666 khong giup gi."
+            fi
+        else
+            echo "  -> khong co sudo de chmod."
+        fi
+
+        # (2) them vao group kvm (chi co hieu luc sau khi dang nhap lai,
+        #     nen chi ghi nhan de nguoi doc log biet cach sua tren may that)
+        if [ "${ACCEL:-tcg}" != "kvm" ]; then
+            KVM_GID="$(stat -c %g /dev/kvm 2>/dev/null || echo '?')"
+            echo "  Group cua /dev/kvm: GID=$KVM_GID"
+            echo "  Tren may that, sua bang: sudo usermod -aG kvm \$USER"
+            echo "  (can dang xuat/dang nhap lai)"
+        fi
+    fi
+
+    if [ "${ACCEL:-tcg}" != "kvm" ]; then
+        ACCEL="tcg"
+        if [ -e /dev/kvm ]; then
+            echo "Van dung TCG (phan mem, cham)."
+        else
+            echo "Khong co /dev/kvm -> dung TCG (phan mem, cham)."
+            echo "Day la truong hop binh thuong tren GitHub Actions runner."
+        fi
+    fi
+fi
+echo "Tang toc: $ACCEL"
 
 # BACKEND=direct: libguestfs goi thang qemu-system-x86_64, khong qua libvirt.
 # TUYET DOI KHONG dat LIBGUESTFS_HV: bien nay la DUONG DAN TOI BINARY hypervisor
@@ -297,8 +361,32 @@ echo "libguestfs san sang (appliance da khoi dong thanh cong)."
 # Chi kiem tra "boot duoc" la chua du.
 if [ "$CHECK_ONLY" = "1" ]; then
     log "Kiem tra mang/DNS THUC SU trong appliance"
-    CHECK_IMG="$WORK_DIR/check.qcow2"
-    qemu-img create -f qcow2 "$CHECK_IMG" 128M >/dev/null
+
+    # QUAN TRONG: phai dung mot image CO HE DIEU HANH.
+    # Lan truoc toi tao mot dia qcow2 RONG roi dua cho virt-customize, nen:
+    #     virt-customize: error: no operating systems were found in the
+    #                     guest image
+    # virt-customize can mount filesystem cua guest va chroot vao do de chay
+    # lenh; dia rong thi khong co gi de mount. Dung chinh Debian cloud image
+    # (thu ma buoc build that cung dung) - tai ve neu chua co.
+    CHECK_IMG="$BASE_IMAGE_CACHE"
+    if [ ! -s "$CHECK_IMG" ]; then
+        log "Tai Debian cloud image de kiem tra mang (~340 MB)"
+        mkdir -p "$(dirname "$CHECK_IMG")"
+        # Tai ra file tam roi moi doi ten: neu bi ngat giua chung thi lan sau
+        # khong dung phai file cut.
+        curl -fSL --retry 3 --retry-delay 5 -o "${CHECK_IMG}.part" "$IMAGE_URL"
+        mv "${CHECK_IMG}.part" "$CHECK_IMG"
+    else
+        echo "  Dung lai image da tai: $CHECK_IMG"
+    fi
+    if [ ! -s "$CHECK_IMG" ]; then
+        echo "[FAIL] Khong tai duoc image kiem tra: $IMAGE_URL" >&2
+        exit 1
+    fi
+    ls -l "$CHECK_IMG"
+    # Ep dinh dang qcow2: file tai tu cloud.debian.org la qcow2 that, nhung
+    # khai bao ro rang de tranh libguestfs tu doan sai.
 
     NET_LOG="$WORK_DIR/netcheck.log"
     # --no-logfile: khong ghi log vao guest; ta chi can stdout
@@ -346,7 +434,15 @@ fi
 
 # ------------------------------------------------------------------ tai du lieu
 log "Tai Debian 12 cloud image (genericcloud, ~340 MB)"
-curl -fsSL --retry 3 --retry-delay 5 -o "${WORK_DIR}/base.qcow2" "$IMAGE_URL"
+if [ -s "$BASE_IMAGE_CACHE" ]; then
+    echo "  Dung lai base image da tai: $BASE_IMAGE_CACHE"
+    cp "$BASE_IMAGE_CACHE" "${WORK_DIR}/base.qcow2"
+else
+    mkdir -p "$(dirname "$BASE_IMAGE_CACHE")"
+    curl -fsSL --retry 3 --retry-delay 5 -o "${BASE_IMAGE_CACHE}.part" "$IMAGE_URL"
+    mv "${BASE_IMAGE_CACHE}.part" "$BASE_IMAGE_CACHE"
+    cp "$BASE_IMAGE_CACHE" "${WORK_DIR}/base.qcow2"
+fi
 ls -l "${WORK_DIR}/base.qcow2"
 
 log "Tai source DOMjudge ${DOMJUDGE_VERSION} (~7 MB)"

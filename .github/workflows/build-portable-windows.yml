@@ -71,7 +71,8 @@ jobs:
     steps:
       # ---------------------------------------------------------------------
       - name: Checkout
-        uses: actions/checkout@v4
+        # v7 dung node24; v4 dung node20 (da deprecated tren runner)
+        uses: actions/checkout@v7
 
       - name: Thong tin moi truong
         run: |
@@ -487,7 +488,8 @@ jobs:
       #  6. UPLOAD
       # ---------------------------------------------------------------------
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        # v7 dung node24 (v4 dung node20 - deprecated)
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: |
