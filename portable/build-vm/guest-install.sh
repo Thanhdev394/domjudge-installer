@@ -88,6 +88,53 @@ APT_OPTS=(
     -o Dpkg::Use-Pty=0
 )
 
+# -----------------------------------------------------------------------------
+# COMPOSER + HOME - SUA LOI "make domserver that bai" (rc=1) tren runner
+#
+# LOI THAT (doc tu serial log cua lan chay that):
+#     composer  dump-autoload -o -a
+#     Composer plugins have been disabled for safety in this non-interactive
+#     session. Set COMPOSER_ALLOW_SUPERUSER=1 if you want to allow plugins...
+#     In Factory.php line 703:
+#       The HOME or COMPOSER_HOME environment variable must be set for
+#       composer to run correctly
+#     make[1]: *** [Makefile:34: vendor/autoload_runtime.php] Error 1
+#     make: *** [Makefile.global:81: domserver] Error 1
+#
+# NGUYEN NHAN - hai nguyen nhan chong nhau, ca hai deu phai sua:
+#
+#  (1) HOME khong duoc set.
+#      cloud-init chay runcmd qua mot bash KHONG co HOME (no khong doc
+#      /etc/environment va khong phai login shell). Composer can HOME de
+#      tim ~/.composer va cache. Khong co => chet ngay.
+#
+#  (2) COMPOSER_ALLOW_SUPERUSER chi duoc export BEN TRONG nhanh
+#      `if [ ! -d webapp/vendor ]` (buoc 4.2). Lan chay that nay tarball
+#      release DA co san webapp/vendor => nhanh do bi BO QUA => bien chua
+#      bao gio duoc set => `make domserver` goi composer dump-autoload
+#      trong mot moi truong khong co bien bao ve.
+#
+#      Day la loi kinh dien cua "export trong nhanh if": neu lan chay sau
+#      di theo nhanh else thi moi thu phu thuoc vao bien do deu hong.
+#
+# SUA: dat o day, TRUOC moi buoc build, de moi lenh composer (du goi truc
+# tiep hay gian tiep qua Makefile) deu co du ca hai.
+# -----------------------------------------------------------------------------
+export COMPOSER_ALLOW_SUPERUSER=1
+export COMPOSER_NO_INTERACTION=1   # khong bao gio hoi, ke ca khi khong co TTY
+export COMPOSER_HOME=/root/.composer
+mkdir -p "$COMPOSER_HOME"
+# HOME: neu chua co (truong hop cloud-init runcmd) thi dat, KHONG ghi de
+# neu da co gia tri hop le. Dung ${HOME:-/root}: set -u se chet neu
+# truy cap $HOME khi no chua ton tai.
+if [ -z "${HOME:-}" ] || [ ! -d "${HOME:-/nonexistent}" ]; then
+    echo "[guest-install] HOME khong hop le ('${HOME:-<unset>}') -> dat HOME=/root"
+    export HOME=/root
+else
+    echo "[guest-install] HOME=${HOME}"
+fi
+echo "[guest-install] COMPOSER_HOME=${COMPOSER_HOME} (ALLOW_SUPERUSER=1)"
+
 DOMJUDGE_VERSION="${DOMJUDGE_VERSION:-9.0.2}"
 DJ_VERSION_ETC="/etc/domjudge"
 WEBAPP_DIR="/usr/share/domjudge/webapp"
@@ -444,11 +491,26 @@ else
 fi
 
 # ---- 4.2 webapp/vendor ------------------------------------------------------
-# 'make install-domserver' CHEP NGUYEN vendor/ sang /usr/share/domjudge,
-# nen vendor phai ton tai TRUOC khi install.
+#
+# LUU Y: COMPOSER_ALLOW_SUPERUSER / COMPOSER_HOME / HOME da duoc export o
+# dau script (khoi "COMPOSER + HOME"). KHONG export lai trong nhanh if ben
+# duoi - chinh cach do da gay loi "make domserver that bai" khi tarball
+# da co san vendor (nhanh else chay => bien khong duoc set).
+
+# Kiem tra composer chay duoc TRUOC khi build. Neu HOME/COMPOSER_HOME sai
+# thi bao loi ngay tai day, thay vi de `make domserver` chet sau do voi
+# thong diep kho hieu o giua mot dong dai.
+echo "Kiem tra composer..."
+if ! composer --version >/tmp/lcoj-composer-version.log 2>&1; then
+    echo "LOI: 'composer --version' that bai:" >&2
+    cat /tmp/lcoj-composer-version.log >&2 || true
+    echo "  HOME=${HOME:-<unset>}  COMPOSER_HOME=${COMPOSER_HOME:-<unset>}" >&2
+    exit 1
+fi
+head -1 /tmp/lcoj-composer-version.log | sed 's/^/  /'
+
 if [ ! -d "${SRC_DIR}/webapp/vendor" ]; then
     echo "webapp/vendor chua co (git-export) - cai PHP dependencies..."
-    export COMPOSER_ALLOW_SUPERUSER=1
     if ! make composer-dependencies >/tmp/lcoj-composer.log 2>&1; then
         echo "LOI: 'make composer-dependencies' that bai. 80 dong cuoi:" >&2
         tail -80 /tmp/lcoj-composer.log >&2
@@ -529,6 +591,44 @@ for target in domserver install-domserver judgehost install-judgehost; do
     fi
     tail -3 "/tmp/lcoj-make-${target}.log"
 done
+
+# ---- 4.4a kiem tra vendor/autoload_runtime.php -------------------------------
+#
+# Day CHINH LA file ma `make` bao loi khi composer that bai:
+#     make[1]: *** [Makefile:34: vendor/autoload_runtime.php] Error 1
+#
+# webapp/Makefile ghi ro:
+#     vendor/autoload_runtime.php:
+#             composer dump-autoload -o -a
+#     # "This is needed since symfony/runtime is a Composer plugin that runs
+#     #  while dumping the autoload file."
+#
+# composer.json khai bao allow-plugins: {"symfony/runtime": true}. Nhung khi
+# chay bang root ma THIEU COMPOSER_ALLOW_SUPERUSER, composer TAT het plugin
+# ("Composer plugins have been disabled for safety in this non-interactive
+# session") => symfony/runtime khong chay => file nay khong duoc sinh.
+#
+# Neu de `make install-domserver` phat hien thi da qua muon (no se chay lai
+# domserver -> composer lai -> lai fail). Kiem tra NGAY o day:
+if [ -d "${SRC_DIR}/webapp/vendor" ]; then
+    if [ -f "${SRC_DIR}/webapp/vendor/autoload_runtime.php" ]; then
+        echo "[OK] webapp/vendor/autoload_runtime.php"
+    else
+        echo "CANH BAO: thieu webapp/vendor/autoload_runtime.php" >&2
+        echo "         symfony/runtime la Composer plugin; neu no bi tat thi file" >&2
+        echo "         nay khong duoc sinh. Dang thu tao lai voi plugin bat..." >&2
+        echo "         (COMPOSER_ALLOW_SUPERUSER=${COMPOSER_ALLOW_SUPERUSER:-<unset>})" >&2
+        ( cd "${SRC_DIR}/webapp" && \
+          composer dump-autoload -o -a >/tmp/lcoj-autoload.log 2>&1 ) || true
+        if [ -f "${SRC_DIR}/webapp/vendor/autoload_runtime.php" ]; then
+            echo "[OK] da tao lai duoc autoload_runtime.php"
+        else
+            echo "LOI: van khong tao duoc autoload_runtime.php. 60 dong cuoi:" >&2
+            tail -60 /tmp/lcoj-autoload.log >&2 || true
+            exit 1
+        fi
+    fi
+fi
 
 # ---- 4.4 kiem tra ket qua ---------------------------------------------------
 echo "Kiem tra ket qua cai dat:"
@@ -1366,8 +1466,31 @@ rm -rf /tmp/*
 rm -rf "$SRC_DIR"
 rm -f "${DJ_TARBALL:-/root/domjudge.tar.gz}"
 echo "Da xoa source va tarball: con trong / = $(df -h / | awk 'NR==2 {print $4}')"
-find /var/log -type f -name '*.log' -delete 2>/dev/null || true
+# ⚠ KHONG duoc xoa log cua CHINH script nay.
+#
+#   Truoc day: `find /var/log -type f -name '*.log' -delete`
+#   se xoa luon /var/log/lcoj-guest-install.log - dung file ma workflow
+#   doc bang virt-cat o buoc sau. Ket qua: build thanh cong nhung khong
+#   con log de doi chieu, va khi FAIL thi mat toan bo bang chung.
+#
+# Dung -not -name de loai tru file cua ta ra, va luon copy sang /root
+# (noi khong bi don dep) TRUOC khi xoa.
+cp -f /var/log/lcoj-guest-install.log /root/lcoj-guest-install.log \
+    2>/dev/null || true
+
+find /var/log -type f -name '*.log' \
+    -not -name 'lcoj-guest-install.log' -delete 2>/dev/null || true
 find /var/log -type f -name '*.gz' -delete 2>/dev/null || true
+
+# Copy lai lan nua SAU khi don dep, de chac chan ban trong /root la moi nhat
+# (va con nguyen ca khi /var/log bi xoa).
+cp -f /var/log/lcoj-guest-install.log /root/lcoj-guest-install.log \
+    2>/dev/null || true
+if [ -s /root/lcoj-guest-install.log ]; then
+    echo "[OK] log da luu tai /root/lcoj-guest-install.log ($(wc -l < /root/lcoj-guest-install.log) dong)"
+else
+    echo "CANH BAO: khong luu duoc log sang /root" >&2
+fi
 
 cat > /root/BASE-DOMJUDGE-THONG-TIN.txt <<EOF
 LCOJ - BASE DOMJUDGE IMAGE
