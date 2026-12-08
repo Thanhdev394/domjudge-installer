@@ -191,7 +191,7 @@ apt-get install -y --no-install-recommends \
     php-gd php-zip php-json php-bcmath php-ds \
     acl zip unzip pv \
     gcc g++ make python3 \
-    libcgroup-dev libcgroup1 \
+    libcgroup-dev libcgroup2 \
     debootstrap sudo procps lsof \
     openssh-client vim-tiny less rsync \
     systemd-sysv dbus
