@@ -481,9 +481,15 @@ jobs:
 
                 echo "=== LCOJ: guest-install.sh ket thuc, RC=$RC ==="
 
-                # Luu ban log ra /root de buoc sau trong workflow lay ra duoc
-                # (ke ca khi /var/log bi xoa boi don dep).
+                # Luu ban log ra /root de buoc sau trong workflow lay ra duoc.
+                # Thao tac nay PHAI chay TRUOC moi thu khac, ke ca khi RC!=0:
+                # /var/log co the bi don dep, va /root la noi workflow doc.
                 cp "$LOG" /root/lcoj-guest-install.log 2>/dev/null || true
+                if [ -s /root/lcoj-guest-install.log ]; then
+                  echo "=== LCOJ: da luu log ($(wc -l < /root/lcoj-guest-install.log) dong) ==="
+                else
+                  echo "=== LCOJ: CANH BAO khong luu duoc log sang /root ==="
+                fi
 
                 if [ "$RC" -eq 124 ]; then
                   echo "LCOJ-BUILD-TIMEOUT rc=124 (guest-install.sh vuot 35m)"
@@ -593,13 +599,41 @@ jobs:
           tail -600 serial.log || true
 
           echo "############ LOG guest-install.sh ############"
-          # Lay log ra khoi image de in (image da poweroff nen an toan)
-          LIBGUESTFS_BACKEND=direct virt-cat -a work.qcow2 /root/lcoj-guest-install.log \
-            > guest-install.log 2>/dev/null || echo "(khong doc duoc log tu image)"
+          # -----------------------------------------------------------------
+          # LAY LOG - DOC CA HAI DUONG DAN
+          #
+          # guest-install.sh ghi log ra:   /var/log/lcoj-guest-install.log
+          # wrapper /root/lcoj-run.sh chep sang:
+          #                                /root/lcoj-guest-install.log
+          #
+          # Truoc day buoc nay CHI doc /root/... . Neu wrapper khong chay
+          # duoc lenh `cp` (vd script bi SIGKILL, VM tat dot ngot, hoac
+          # /var/log day), thi /root khong co file va ta mat toan bo log -
+          # dung luc can nhat.
+          #
+          # Thu LAN LUOT tung duong dan, lay cai nao co noi dung. Image da
+          # poweroff nen virt-cat an toan (libguestfs khong can mount).
+          # -----------------------------------------------------------------
+          : > guest-install.log
+          for LOGSRC in /root/lcoj-guest-install.log /var/log/lcoj-guest-install.log; do
+            if LIBGUESTFS_BACKEND=direct virt-cat -a work.qcow2 "$LOGSRC" \
+                   > guest-install.log 2>/dev/null && [ -s guest-install.log ]; then
+              echo "(log lay tu $LOGSRC - $(wc -l < guest-install.log) dong)"
+              break
+            fi
+            echo "(khong doc duoc $LOGSRC, thu duong dan khac...)"
+            : > guest-install.log
+          done
+
           if [ -s guest-install.log ]; then
             tail -400 guest-install.log
           else
-            echo "(guest-install.log rong hoac khong ton tai)"
+            echo "(KHONG lay duoc log tu ca hai duong dan)"
+            echo "--- Kiem tra xem file co ton tai khong ---"
+            LIBGUESTFS_BACKEND=direct virt-ls -a work.qcow2 /root/ 2>/dev/null \
+              | grep -i 'lcoj\|domjudge' || echo "  /root/ khong co file lcoj/domjudge"
+            LIBGUESTFS_BACKEND=direct virt-ls -a work.qcow2 /var/log/ 2>/dev/null \
+              | grep -i 'lcoj' || echo "  /var/log/ khong co file lcoj"
           fi
 
           # ---- xac dinh thanh cong THAT SU ----
