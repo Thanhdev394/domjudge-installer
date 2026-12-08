@@ -13,7 +13,7 @@
 #               voi systemd la PID 1. Vi vay:
 #                 - KHONG con workaround chroot
 #                 - KHONG con mariadbd & thu cong
-#                 - KHONG con apache2ctl start
+#                 - KHONG con apache2ctl start / nginx -t truoc khi restart
 #                 - systemctl start/restart/enable chay THAT
 #
 #  Script nay chi tao BASE IMAGE (DOMjudge sach, chua co LCOJ).
@@ -214,19 +214,78 @@ apt-get update -y -o Dpkg::Use-Pty=0
 
 # --no-install-recommends: image nho hon, it goi rac hon.
 # libcgroup2 (khong phai libcgroup1 - goi do khong ton tai tren bookworm).
+#
+# WEB SERVER: nginx + php-fpm (KHONG phai apache2).
+#   Truoc day script dung apache2 + libapache2-mod-php. Chuyen sang nginx vi
+#   DOMjudge phat hanh san nginx-conf / nginx-conf-inner / domjudge-fpm.conf
+#   (xem etc/Makefile: install-domserver cai ca 3 file nay).
+#
+# PHP: liet ke day du cac extension DOMjudge 9.x can. Thieu mot cai la
+#   composer/webapp chet luc chay chu khong bao loi ro rang.
 apt-get install "${APT_OPTS[@]}" --no-install-recommends \
     ca-certificates curl gnupg \
     mariadb-server mariadb-client \
-    apache2 libapache2-mod-php \
+    nginx php-fpm \
     php-cli php-mysql php-xml php-intl php-curl php-mbstring \
     php-gd php-zip php-json php-bcmath php-ds \
     acl zip unzip pv gettext \
     gcc g++ make python3 \
     libcgroup-dev libcgroup2 \
-    debootstrap sudo procps lsof ntpsec \
+    libcurl4-openssl-dev libjsoncpp-dev libmagic-dev \
+    debootstrap sudo procps lsof enscript ntpsec \
     openssh-client vim-tiny less rsync
 
 echo "Goi da cai: $(dpkg -l | grep -c '^ii')"
+
+# -----------------------------------------------------------------------------
+# 2.1 User va group cho DOMjudge
+#
+# KHONG dung --with-domjudge-user=root. Phai chay bang user rieng:
+#   - domjudge      : chu so huu file cai dat + user chay judgedaemon
+#   - domjudge-run-N: user sandbox cho tung CPU core (runguard ha quyen
+#                     xuong day truoc khi chay bai nop)
+#
+# configure cua DOMjudge (configure.ac dong 143) se TU CHOI neu
+# domjudge_user trung voi runuser, va tu choi ca hai neu la root.
+# -----------------------------------------------------------------------------
+step "2.1 Tao user domjudge va domjudge-run-0..3"
+
+if ! getent passwd domjudge >/dev/null 2>&1; then
+    # -U : tao group cung ten. -M : khong tao home. -d /nonexistent : khong
+    # co thu muc home nao de ghi vao. -s /bin/false : khong dang nhap duoc.
+    useradd -d /nonexistent -U -M -s /bin/false domjudge
+    echo "[OK] da tao user domjudge"
+else
+    echo "[OK] user domjudge da ton tai"
+fi
+
+# group www-data: nginx va php-fpm deu chay duoi group nay. Debian co san
+# khi cai nginx, nhung tao lai cho chac.
+getent group www-data >/dev/null || groupadd --system www-data
+
+# domjudge-run-0..3 : bon sandbox tuong ung bon CPU core cua VM
+# (-smp 4 trong workflow). Moi judgedaemon@N chay bang domjudge-run-N.
+for i in 0 1 2 3; do
+    if getent passwd "domjudge-run-$i" >/dev/null 2>&1; then
+        echo "[OK] user domjudge-run-$i da ton tai"
+    else
+        # -g nogroup : khong tao group rieng cho tung user, cho vao nogroup
+        # (dung nhu khuyen nghi cua DOMjudge de sandbox khong thuoc group
+        #  nao co quyen doc file he thong).
+        useradd -d /nonexistent -g nogroup -M -s /bin/false "domjudge-run-$i"
+        echo "[OK] da tao user domjudge-run-$i"
+    fi
+done
+
+# Kiem tra lai: configure se dung ngay neu thieu.
+for u in domjudge domjudge-run-0 domjudge-run-1 domjudge-run-2 domjudge-run-3; do
+    if getent passwd "$u" >/dev/null; then
+        echo "  [OK]   $(id "$u" 2>/dev/null | cut -c1-90)"
+    else
+        echo "LOI: khong tao duoc user $u" >&2
+        exit 1
+    fi
+done
 
 # -----------------------------------------------------------------------------
 step "3. MariaDB: cau hinh cho phong thi lon + khoi dong bang systemd"
@@ -405,15 +464,60 @@ if [ ! -d "${SRC_DIR}/webapp/vendor" ]; then
 fi
 
 # ---- 4.3 configure + build --------------------------------------------------
-# --enable-fhs: cai theo FHS (/usr/share/domjudge, /etc/domjudge,
-#   /var/lib/domjudge) de khop cac duong dan script nay dung.
-echo "Chay ./configure --enable-fhs ..."
-if ! ./configure --enable-fhs >/tmp/lcoj-configure.log 2>&1; then
+#
+# ⚠ BUG NGHIEM TRONG DA SUA O DAY (--prefix=/usr):
+#
+#   Truoc day: ./configure --enable-fhs
+#
+#   configure.ac cua DOMjudge dong 26-27:
+#       AC_PREFIX_DEFAULT(/opt/domjudge)
+#       AS_IF([test "x$FHS_ENABLED" = xyes],AC_PREFIX_DEFAULT(/usr/local))
+#
+#   => Khi bat --enable-fhs ma KHONG truyen --prefix, prefix thanh
+#      /usr/local. Autoconf dan xuat:
+#          datadir    = ${prefix}/share  = /usr/local/share
+#          sysconfdir = ${prefix}/etc    = /usr/local/etc
+#      Nen DOMjudge cai vao:
+#          /usr/local/share/domjudge/webapp     <- KHONG phai /usr/share/...
+#          /usr/local/etc/domjudge              <- KHONG phai /etc/domjudge
+#
+#   Nhung toan bo script nay (WEBAPP_DIR, DJ_VERSION_ETC), lcoj-customize.sh,
+#   va cac buoc kiem tra trong build-base-domjudge.yml deu dung
+#   /usr/share/domjudge + /etc/domjudge. Ket qua: moi buoc sau deu bao
+#   "thieu file" du make install da chay thanh cong.
+#
+#   Them --prefix=/usr de dat datadir=/usr/share va sysconfdir=/etc
+#   dung theo FHS chuan tren Debian.
+#
+# --with-domjudge-user=domjudge : KHONG dung root (configure se tu choi).
+# --with-webserver-group=www-data : group ma nginx/php-fpm chay duoi.
+#
+# Luu y: configure cung tu suy ra phan con lai tu prefix:
+#   domserver_etcdir    = /etc/domjudge
+#   domserver_webappdir = /usr/share/domjudge/webapp
+#   judgehost_etcdir    = /etc/domjudge
+#   judgehost_bindir    = $bindir = /usr/bin     <- KHONG phai /usr/sbin
+#   judgehost_chrootdir = /chroot/domjudge
+#   judgehost_judgedir  = /var/lib/domjudge/judgings
+echo "Chay ./configure --enable-fhs --prefix=/usr ..."
+echo "  --with-domjudge-user=domjudge --with-webserver-group=www-data"
+if ! ./configure \
+        --enable-fhs \
+        --prefix=/usr \
+        --with-domjudge-user=domjudge \
+        --with-webserver-group=www-data \
+        >/tmp/lcoj-configure.log 2>&1; then
     echo "LOI: ./configure that bai. 80 dong cuoi:" >&2
     tail -80 /tmp/lcoj-configure.log >&2
     exit 1
 fi
 tail -5 /tmp/lcoj-configure.log
+
+# In ra cac duong dan configure da chon - de doc log la biet ngay neu
+# sau nay prefix/etcdir bi lech, khong phai doan.
+echo "--- Duong dan configure da chon ---"
+grep -iE 'domjudge (root|prefix)|paths|etcdir|webappdir|bindir|chrootdir|judgedir' \
+    /tmp/lcoj-configure.log 2>/dev/null | head -20 || true
 
 # haskell: DOMjudge 9.x khong can; `make domserver` chi dung PHP + webpack.
 for target in domserver install-domserver judgehost install-judgehost; do
@@ -428,22 +532,53 @@ done
 
 # ---- 4.4 kiem tra ket qua ---------------------------------------------------
 echo "Kiem tra ket qua cai dat:"
+# Voi --prefix=/usr + --enable-fhs:
+#   webapp : /usr/share/domjudge/webapp   (script luu o WEBAPP_DIR)
+#   etc    : /etc/domjudge                (script luu o DJ_VERSION_ETC)
 for p in "${WEBAPP_DIR}/bin/console" "${DJ_VERSION_ETC}"; do
     if [ -e "$p" ]; then
         echo "  [OK]   $p"
     else
         echo "  [LOI]  thieu $p" >&2
+        echo "         Kiem tra duong dan configure chon (xem log phia tren):" >&2
+        echo "         /tmp/lcoj-configure.log" >&2
+        grep -iE 'etcdir|webappdir|prefix' /tmp/lcoj-configure.log 2>/dev/null \
+            | head -10 | sed 's/^/         /' >&2 || true
         exit 1
     fi
 done
 
-# User/group: 'make install-*' da tao, kiem tra lai cho chac.
-getent group domjudge >/dev/null || groupadd --system domjudge
-getent passwd domjudge >/dev/null || \
-    useradd --system -g domjudge -d /nonexistent -M -s /bin/false domjudge
-getent group domjudge-run >/dev/null || groupadd --system domjudge-run
-getent passwd domjudge-run >/dev/null || \
-    useradd -d /nonexistent -g domjudge-run -M -s /bin/false domjudge-run
+# User/group da tao o step 2.1. 'make install-*' cung co the tao them,
+# nen chi kiem tra lai chu khong tao trung.
+# KHONG tao 'domjudge-run' (khong co hau to so) - DOMjudge dung
+# domjudge-run-N, moi core mot user. Tao them user khong ton tai trong
+# thiet ke chi lam roi vo cau hinh sudoers.
+
+echo "--- User/group sau khi install ---"
+for u in domjudge domjudge-run-0 domjudge-run-1 domjudge-run-2 domjudge-run-3; do
+    if getent passwd "$u" >/dev/null; then
+        echo "  [OK]   user $u"
+    else
+        echo "  [LOI]  thieu user $u" >&2
+        exit 1
+    fi
+done
+for g in domjudge www-data nogroup; do
+    if getent group "$g" >/dev/null; then
+        echo "  [OK]   group $g"
+    else
+        echo "  [LOI]  thieu group $g" >&2
+        exit 1
+    fi
+done
+
+# Quyen tren thu muc du lieu: domjudge so huu, group www-data doc duoc
+# (de webapp doc ket qua cham tu php-fpm).
+for d in "${DJ_VERSION_ETC}" /var/lib/domjudge /var/log/domjudge; do
+    if [ -d "$d" ]; then
+        chown -R domjudge:www-data "$d" 2>/dev/null || true
+    fi
+done
 
 # -----------------------------------------------------------------------------
 step "5. Tao database DOMjudge (dj_setup_database)"
@@ -458,9 +593,39 @@ fi
 
 ls -la "${DJ_VERSION_ETC}/" 2>&1 | sed 's/^/  /' || true
 
-echo "Chay dj_setup_database install..."
+# dj_setup_database cung nam o bindir (/usr/bin) - kiem tra truoc khi goi.
+for cand in /usr/bin/dj_setup_database /usr/sbin/dj_setup_database; do
+    if [ -x "$cand" ]; then
+        echo "dj_setup_database: $cand"
+        break
+    fi
+done
+
+# ⚠ KHONG DUOC dung '-r ""' o day!
+#
+#   Tai lieu/vi du tren mang hay viet:  dj_setup_database -u root -r "" install
+#   Nhung getopts cua dj_setup_database la:  ':u:p:qrs'
+#   Nghia la '-r' KHONG co tham so. '-r ""' chi la:
+#        -r            -> bat PROMPT_PASSWD=1
+#        ""            -> mot tham so vi tri, bi bo qua
+#
+#   PROMPT_PASSWD=1 lam script chay (sql/dj_setup_database.in dong 109-113):
+#        stty -echo
+#        printf "Enter password: "
+#        read -r DBA_PASSWD
+#   Khong co TTY trong cloud-init => read treo VO HAN, dung trieu chung
+#   "treo hon 1 gio" da gap o dj_make_chroot.
+#
+#   MariaDB tren Debian 12 mac dinh dung unix_socket auth cho root: chay
+#   bang root OS thi khong can mat khau. Vi vay CHI can '-u root', KHONG
+#   '-p', KHONG '-r'. Neu noi dung that su can mat khau thi truyen
+#   -p<matkhau> (co tham so), hoac dat trong ~/.my.cnf.
+echo "Chay dj_setup_database -u root install (unix_socket auth, khong prompt)..."
 # -u root: MariaDB local root dung unix_socket auth -> khong can mat khau.
-if ! dj_setup_database -u root install >/tmp/lcoj-setupdb.log 2>&1; then
+# </dev/null: neu vi bat ky ly do nao no van hoi, read nhan EOF va thoat
+# thay vi treo. timeout: chan tren cung, phong khi no doi thu khac.
+if ! timeout -k 30s 10m dj_setup_database -u root install \
+        </dev/null >/tmp/lcoj-setupdb.log 2>&1; then
     echo "LOI: 'dj_setup_database install' that bai. 80 dong cuoi:" >&2
     tail -80 /tmp/lcoj-setupdb.log >&2
     exit 1
@@ -468,87 +633,268 @@ fi
 tail -20 /tmp/lcoj-setupdb.log
 
 # -----------------------------------------------------------------------------
-step "6. Apache: phuc vu DOMjudge tai goc http://<IP>/"
+step "6. Nginx + PHP-FPM: phuc vu DOMjudge tai goc http://<IP>/"
 
-a2enmod rewrite headers proxy proxy_fcgi setenvif expires
+# -----------------------------------------------------------------------------
+# THAY APACHE BANG NGINX + PHP-FPM
+#
+# DOMjudge phat hanh san 3 file cau hinh (etc/Makefile: install-domserver cai
+# ca 3 vao domserver_etcdir = /etc/domjudge):
+#     nginx-conf          - khoi ngoai cung (upstream + server { })
+#     nginx-conf-inner    - khoi ben trong server { }, duoc include
+#     domjudge-fpm.conf   - pool cua php-fpm
+#
+# Ta DUNG chinh cac file do (khong tu viet lai tu dau), chi chinh 1 diem:
+# mac dinh DOMjudge phuc vu o duong dan con /domjudge/, con toan bo he sinh
+# thai LCOJ (lcoj-customize.sh, BASEURL, workflow kiem tra, thong tin VM)
+# gia dinh phuc vu o GOC http://localhost/. Xem 6.1.
+# -----------------------------------------------------------------------------
 
-cat > /etc/apache2/sites-available/000-lcoj-domjudge.conf <<'APACHECONF'
-# LCOJ: DOMjudge tai goc web server
-<VirtualHost *:80>
-    ServerName _default_
-    ServerAdmin admin@lcoj.local
-    DocumentRoot /usr/share/domjudge/webapp/public
+# ---- 6.1 nginx-conf: giu nguyen, chi tro include dung cho ----
+NGINX_CONF="${DJ_VERSION_ETC}/nginx-conf"
+NGINX_INNER="${DJ_VERSION_ETC}/nginx-conf-inner"
 
-    <Directory /usr/share/domjudge/webapp/public>
-        Require all granted
-        Options -MultiViews
-        AllowOverride None
+if [ ! -f "$NGINX_CONF" ]; then
+    echo "LOI: khong thay ${NGINX_CONF}" >&2
+    echo "     install-domserver phai cai file nay. Noi dung ${DJ_VERSION_ETC}:" >&2
+    ls -la "$DJ_VERSION_ETC" 2>&1 | sed 's/^/     /' >&2 || true
+    exit 1
+fi
+echo "[OK] $NGINX_CONF"
+echo "[OK] $NGINX_INNER"
 
-        DirectoryIndex index.php
+# ---- 6.2 nginx-conf-inner: chuyen tu /domjudge/ sang goc / ----
+#
+# File goc cua DOMjudge:
+#     set $prefix /domjudge;
+#     location /domjudge { return 301 /domjudge/; }
+#     location /domjudge/ { ... }
+#     (khoi "location /" bi COMMENT - muon dung goc phai tu bo comment)
+#
+# Ta dat $prefix = '' va doi cac location /domjudge thanh location /, de
+# DOMjudge o goc. Giu nguyen phan fastcgi (@domjudgeFront / @domjudgeFrontApi,
+# SERVER_NAME, SCRIPT_FILENAME...) vi do la phan kho, da duoc kiem chung.
+#
+# Lam bang sed co kiem tra: neu khong tim thay mau nao thi DUNG NGAY va in
+# ro file goc ra, thay vi lang le tao ra cau hinh hong.
+if grep -q '^set \$prefix /domjudge;' "$NGINX_INNER"; then
+    sed -i "s|^set \$prefix /domjudge;|set \$prefix '';|" "$NGINX_INNER"
+    echo "[OK] \$prefix -> '' (phuc vu o goc)"
+else
+    echo "CANH BAO: khong thay 'set \$prefix /domjudge;' trong $NGINX_INNER" >&2
+fi
 
-        RewriteEngine On
-        RewriteCond %{REQUEST_FILENAME} !-f
-        RewriteRule ^(.*)$ index.php [QSA,L]
+# ---------- QUAN TRONG: khoang trang dau dong ----------
+#
+# Trong nginx-conf-inner cua DOMjudge, CAC dong duoi day co thut le bang
+# TAB (khong phai cot 0):
+#         location /domjudge/api/ {
+#                 rewrite ^/domjudge/(.*)$ /$1 break;
+# Neu dung 's|^location ...|' thi sed KHONG khop (vi co tab) -> cau hinh
+# con sot '/domjudge/api/' => API tra 404.
+# Vi vay: dung '^[[:space:]]*' o dau moi mau, va BAT BUOC kiem tra lai
+# bang grep SAU khi sed - neu con sot thi exit 1 (khong doan).
 
-        RewriteRule .git/ - [F]
-        RewriteRule .gitignore$ - [F]
-        RewriteRule Makefile$ - [F]
+# 1) location /domjudge { return 301 /domjudge/; }  -> xoa (khong can redirect)
+sed -i '/^[[:space:]]*location \/domjudge { return 301 \/domjudge\/; }$/d' "$NGINX_INNER"
 
-        <IfModule headers_module>
-            Header set Referrer-Policy "same-origin"
-            Header set X-Content-Type-Options "nosniff"
-        </IfModule>
-    </Directory>
+# 2) location /domjudge/api/  TRUOC location /domjudge/ :
+#    neu lam nguoc, 'location /domjudge/' -> 'location /' se bien
+#    'location /domjudge/api/' thanh 'location /api/' mot cach tinh co,
+#    nhung khong an toan. Lam tu cu the den tong quat.
+sed -i 's|^\([[:space:]]*\)location /domjudge/api/ {|\1location /api/ {|' "$NGINX_INNER"
 
-    <Directory /usr/share/domjudge/webapp/public/bundles>
-        RewriteEngine Off
-    </Directory>
+# 3) location /domjudge/  -> location /
+sed -i 's|^\([[:space:]]*\)location /domjudge/ {|\1location / {|' "$NGINX_INNER"
 
-    <IfModule mod_proxy_fcgi.c>
-        <Proxy "fcgi://localhost">
-            ProxySet flushpackets=auto
-            ProxySet flushwait=500
-        </Proxy>
-    </IfModule>
+# 4) rewrite ^/domjudge/(.*)$ /$1 break;  -> ^/(.*)$ /$1 break;
+sed -i 's|\^/domjudge/(\.\*)\$|^/(.*)$|g' "$NGINX_INNER"
 
-    ErrorLog  ${APACHE_LOG_DIR}/lcoj-error.log
-    CustomLog ${APACHE_LOG_DIR}/lcoj-access.log combined
-</VirtualHost>
-APACHECONF
+echo "--- $NGINX_INNER sau khi chinh ---"
+grep -nE 'set \$prefix|location |rewrite ' "$NGINX_INNER" | sed 's/^/  /' || true
 
-a2dissite 000-default 2>/dev/null || true
-a2ensite 000-lcoj-domjudge
-# Go conf Alias /domjudge cua goi .deb/cai dat mac dinh neu co
-a2disconf domjudge 2>/dev/null || true
-rm -f /etc/apache2/conf-available/domjudge.conf /etc/apache2/conf-enabled/domjudge.conf
+# Kiem tra bat buoc: phai con dung 1 khoi "location / {" va KHONG con chuoi
+# "/domjudge" nao trong cac dong location/rewrite.
+if ! grep -q '^location / {' "$NGINX_INNER"; then
+    echo "LOI: sau khi chinh khong tim thay 'location / {' trong $NGINX_INNER" >&2
+    cat "$NGINX_INNER" >&2 || true
+    exit 1
+fi
+# Kiem tra phai tinh CA khoang trang dau dong ([[:space:]]*), neu khong se
+# bo sot dung cai bay vua sua (location /domjudge/api/ co tab).
+if grep -E '^[[:space:]]*(location|rewrite|set \$prefix)' "$NGINX_INNER" \
+        | grep -q '/domjudge'; then
+    echo "LOI: van con '/domjudge' trong location/rewrite/prefix cua $NGINX_INNER" >&2
+    grep -nE '^[[:space:]]*(location|rewrite|set \$prefix)' "$NGINX_INNER" \
+        | grep '/domjudge' | sed 's/^/  /' >&2
+    exit 1
+fi
+echo "[OK] khong con tham chieu /domjudge trong location/rewrite/prefix"
+echo "[OK] nginx-conf-inner phuc vu o goc"
 
-# baseURL: mac dinh la https://example.com/domjudge/ -> doi cho dung goc moi
-sed -i "s#define('BASEURL'.*#define('BASEURL',   'http://localhost/');#" \
-    "${DJ_VERSION_ETC}/domserver-static.php" 2>/dev/null || true
+# nginx-conf include nginx-conf-inner qua @domserver_etcdir@ - configure da
+# thay bang duong dan tuyet doi, kiem tra cho chac.
+if grep -q '@domserver_etcdir@' "$NGINX_CONF"; then
+    echo "LOI: $NGINX_CONF con placeholder @domserver_etcdir@ chua duoc thay." >&2
+    echo "     Nghia la file nay KHONG duoc configure sinh ra (co the la ban .in)." >&2
+    exit 1
+fi
 
-# systemd THAT -> restart chay that su, khong bi bo qua nhu trong chroot.
-systemctl enable apache2
-systemctl restart apache2
+# ---- 6.3 Bat site trong nginx ----
+rm -f /etc/nginx/sites-enabled/default
+ln -sfn "$NGINX_CONF" /etc/nginx/sites-enabled/domjudge
+echo "[OK] /etc/nginx/sites-enabled/domjudge -> $NGINX_CONF"
 
-APACHE_OK=0
+# ---- 6.4 Pool PHP-FPM ----
+#
+# ⚠ LOI TRONG CHINH DOMJUDGE 9.0.2 (etc/domjudge-fpm.conf.in):
+#
+#     user  = @WEBSERVER_GROUP@      <- dat TEN GROUP vao cho USERNAME
+#     group = @WEBSERVER_GROUP@
+#
+# Voi --with-webserver-group=www-data thi pool chay bang user "www-data".
+# Tren Debian, goi nginx tao ca user lan group www-data, nen cau hinh nay
+# van khoi dong duoc. Ta GIU NGUYEN file goc cua DOMjudge nhu da thong
+# nhat, nhung KIEM TRA truoc khi khoi dong: neu user do khong ton tai thi
+# bao loi ro rang thay vi de php-fpm chet voi thong diep kho hieu.
+PHP_VER=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || echo "")
+if [ -z "$PHP_VER" ]; then
+    echo "LOI: khong xac dinh duoc phien ban PHP (lenh 'php' khong chay)." >&2
+    exit 1
+fi
+echo "PHP version: $PHP_VER"
+
+FPM_POOL_SRC="${DJ_VERSION_ETC}/domjudge-fpm.conf"
+FPM_POOL_DIR="/etc/php/${PHP_VER}/fpm/pool.d"
+
+if [ ! -f "$FPM_POOL_SRC" ]; then
+    echo "LOI: khong thay ${FPM_POOL_SRC}" >&2
+    ls -la "$DJ_VERSION_ETC" 2>&1 | sed 's/^/     /' >&2 || true
+    exit 1
+fi
+if [ ! -d "$FPM_POOL_DIR" ]; then
+    echo "LOI: khong thay thu muc pool cua php-fpm: $FPM_POOL_DIR" >&2
+    echo "     Cac thu muc /etc/php/*/fpm/pool.d hien co:" >&2
+    ls -d /etc/php/*/fpm/pool.d 2>/dev/null | sed 's/^/     /' >&2 || true
+    exit 1
+fi
+
+# Kiem tra user ma pool se dung (doc tu file goc, khong doan).
+POOL_USER=$(sed -n 's/^[[:space:]]*user[[:space:]]*=[[:space:]]*//p' "$FPM_POOL_SRC" | head -1)
+echo "Pool se chay bang user: '${POOL_USER}'"
+if ! getent passwd "$POOL_USER" >/dev/null 2>&1; then
+    echo "LOI: user '${POOL_USER}' (lay tu $FPM_POOL_SRC) khong ton tai." >&2
+    echo "     php-fpm se KHONG khoi dong duoc. Cac user co the dung:" >&2
+    getent passwd | awk -F: '$3 < 1000 {print "       "$1}' >&2
+    exit 1
+fi
+echo "[OK] user '${POOL_USER}' ton tai"
+
+# Giu pool mac dinh (www.conf) nhung no nghe socket rieng, khong dung nhau.
+ln -sfn "$FPM_POOL_SRC" "${FPM_POOL_DIR}/domjudge.conf"
+echo "[OK] ${FPM_POOL_DIR}/domjudge.conf -> $FPM_POOL_SRC"
+
+# /var/run la tmpfs, bi xoa moi lan boot; php-fpm tao socket lai khi khoi
+# dong nen khong can lam gi them. Nhung thu muc log phai ton tai truoc.
+mkdir -p /var/log
+: >> /var/log/fpm-php.domjudge.log 2>/dev/null || true
+
+# ---- 6.5 Khoi dong ----
+# systemd THAT -> enable + restart chay that su.
+systemctl enable "php${PHP_VER}-fpm"
+systemctl restart "php${PHP_VER}-fpm"
+
+FPM_OK=0
 for i in $(seq 1 30); do
-    if curl -fsS --max-time 5 http://localhost/ >/dev/null 2>&1; then
-        APACHE_OK=1
-        echo "Apache da nghe cong 80 (lan thu ${i})."
+    if systemctl is-active --quiet "php${PHP_VER}-fpm"; then
+        FPM_OK=1
+        echo "php${PHP_VER}-fpm dang chay (lan thu ${i})."
         break
     fi
     sleep 1
 done
-if [ "$APACHE_OK" -ne 1 ]; then
-    echo "LOI: http://localhost/ khong tra loi tren base image." >&2
-    tail -60 /var/log/apache2/error.log >&2 || true
+if [ "$FPM_OK" -ne 1 ]; then
+    echo "LOI: php${PHP_VER}-fpm khong khoi dong duoc." >&2
+    systemctl status "php${PHP_VER}-fpm" --no-pager -l 2>&1 | tail -40 >&2 || true
+    journalctl -u "php${PHP_VER}-fpm" --no-pager -n 60 >&2 || true
     exit 1
 fi
 
-# -----------------------------------------------------------------------------
-step "7. restapi.secret - sua URL cho khop goc web"
+# Socket ma nginx upstream tro toi: unix:/var/run/php-fpm-domjudge.sock
+if [ ! -S /var/run/php-fpm-domjudge.sock ]; then
+    echo "CANH BAO: chua thay /var/run/php-fpm-domjudge.sock" >&2
+    ls -la /var/run/*.sock 2>/dev/null | sed 's/^/     /' >&2 || true
+else
+    echo "[OK] socket /var/run/php-fpm-domjudge.sock"
+fi
 
+# nginx -t truoc khi restart: cau hinh sai se hien ngay tai day.
+if ! nginx -t >/tmp/lcoj-nginx-test.log 2>&1; then
+    echo "LOI: 'nginx -t' that bai:" >&2
+    cat /tmp/lcoj-nginx-test.log >&2 || true
+    echo "--- $NGINX_INNER ---" >&2
+    cat "$NGINX_INNER" >&2 || true
+    exit 1
+fi
+tail -3 /tmp/lcoj-nginx-test.log
+
+systemctl enable nginx
+systemctl restart nginx
+
+NGINX_OK=0
+for i in $(seq 1 30); do
+    if curl -fsS --max-time 5 http://localhost/ >/dev/null 2>&1; then
+        NGINX_OK=1
+        echo "Nginx da nghe cong 80 (lan thu ${i})."
+        break
+    fi
+    sleep 1
+done
+if [ "$NGINX_OK" -ne 1 ]; then
+    echo "LOI: http://localhost/ khong tra loi tren base image." >&2
+    echo "--- nginx error log ---" >&2
+    tail -60 /var/log/nginx/error.log >&2 || true
+    echo "--- php-fpm log ---" >&2
+    tail -40 /var/log/fpm-php.domjudge.log >&2 || true
+    exit 1
+fi
+
+# ---- 6.6 baseURL: phuc vu o goc ----
+# Mac dinh DOMjudge la https://example.com/domjudge/ -> doi thanh goc.
+# File nay nam trong DJ_VERSION_ETC (ddminh nghia o dau script), ten la
+# domserver-static.php.
+DJ_WEBAPP_STATIC="${DJ_VERSION_ETC}/domserver-static.php"
+if [ -f "$DJ_WEBAPP_STATIC" ]; then
+    if grep -q "define('BASEURL'" "$DJ_WEBAPP_STATIC"; then
+        sed -i "s#define('BASEURL'.*#define('BASEURL',   'http://localhost/');#" \
+            "$DJ_WEBAPP_STATIC"
+        echo "[OK] BASEURL:" && grep -n "BASEURL" "$DJ_WEBAPP_STATIC" | sed 's/^/  /'
+    else
+        echo "CANH BAO: $DJ_WEBAPP_STATIC khong co dong define('BASEURL'...)" >&2
+    fi
+else
+    echo "CANH BAO: khong thay $DJ_WEBAPP_STATIC" >&2
+    ls -la "$DJ_VERSION_ETC" 2>&1 | sed 's/^/     /' >&2 || true
+fi
+
+step "7. restapi.secret - sua URL + dong bo sang judgehost"
+
+# -----------------------------------------------------------------------------
+# restapi.secret co HAI ban, o hai thu muc khac nhau:
+#     domserver : ${DJ_VERSION_ETC}/restapi.secret   <- dj_setup_database sinh
+#     judgehost : ${DJ_VERSION_ETC}/restapi.secret   <- cung thu muc (FHS gop
+#                 chung /etc/domjudge cho ca hai), nhung judgedaemon doc qua
+#                 duong dan rieng cua no.
+#
+# Tren he FHS, domserver_etcdir va judgehost_etcdir DEU la /etc/domjudge
+# (configure.ac: ca hai dung $sysconfdir/${PACKAGE_TARNAME}). Vi vay tren
+# thuc te chi co MOT file. Ta van kiem tra va dong bo tuong minh de:
+#   - neu sau nay doi sang non-FHS (2 thu muc rieng) thi van dung
+#   - dam bao quyen 0640 domjudge:domjudge, neu khong judgedaemon khong doc duoc
+# -----------------------------------------------------------------------------
 RA_SECRET="${DJ_VERSION_ETC}/restapi.secret"
+RA_SECRET_JUDGE="${DJ_VERSION_ETC}/restapi.secret"
+
 if [ -f "$RA_SECRET" ]; then
     echo "Truoc khi sua:"; cat "$RA_SECRET"
     awk 'BEGIN{FS="[ \t]+";OFS="\t"}
@@ -560,23 +906,94 @@ if [ -f "$RA_SECRET" ]; then
     chmod 0640 "$RA_SECRET"
     echo "Sau khi sua:"; cat "$RA_SECRET"
 else
-    echo "CANH BAO: khong thay $RA_SECRET"
+    echo "CANH BAO: khong thay $RA_SECRET" >&2
+fi
+
+# ---- 7.1 Dong bo sang judgehost ----
+if [ -f "$RA_SECRET" ]; then
+    if [ "$RA_SECRET" != "$RA_SECRET_JUDGE" ]; then
+        cp -f "$RA_SECRET" "$RA_SECRET_JUDGE"
+        echo "[OK] da chep restapi.secret sang $RA_SECRET_JUDGE"
+    else
+        echo "[OK] domserver va judgehost dung chung $RA_SECRET (FHS)"
+    fi
+    # Quyen phai dung: judgedaemon chay bang user domjudge, group domjudge.
+    # 0640 = chu so huu doc/ghi, group doc. Khong duoc 0600 (judgedaemon
+    # chay bang domjudge nen van doc duoc), nhung 0640 la chuan cua DOMjudge.
+    chown domjudge:domjudge "$RA_SECRET_JUDGE" 2>/dev/null || \
+        echo "CANH BAO: khong chown duoc $RA_SECRET_JUDGE" >&2
+    chmod 0640 "$RA_SECRET_JUDGE"
+    echo "Quyen: $(ls -l "$RA_SECRET_JUDGE" 2>/dev/null | awk '{print $1, $3":"$4}')"
 fi
 
 # -----------------------------------------------------------------------------
 step "8. Judgehost: chroot cham bai, cgroups, systemd units"
 
 # ---- 8.1 chroot ----
-CHROOT_DIR="/var/lib/domjudge/chroot"
+# ⚠ CHROOT DIR - PHAI KHOP voi configure, KHONG duoc tu chon.
+#
+#   Truoc day: CHROOT_DIR="/var/lib/domjudge/chroot"   <- SAI
+#
+#   configure.ac (FHS):  judgehost_chrootdir = /chroot/${PACKAGE_TARNAME}
+#   => /chroot/domjudge
+#
+#   Gia tri nay duoc configure "nuong" vao 2 file luc build:
+#     judge/chroot-startstop.sh.in : CHROOTORIGINAL="@judgehost_chrootdir@"
+#     etc/sudoers-domjudge.in      : mount --bind @judgehost_chrootdir@/*
+#
+#   Neu ta tao chroot o /var/lib/domjudge/chroot thi judgedaemon se bao:
+#       chroot dir '/chroot/domjudge' does not exist, run dj_make_chroot
+#   va sudo cung khong cho mount (duong dan sudoers la /chroot/domjudge/*).
+#
+#   Doc chinh xac tu chroot-startstop.sh da cai de khong phai doan, va
+#   kiem tra no TRUNG voi --prefix=/usr (=> /chroot/domjudge).
+CHROOT_DIR="/chroot/domjudge"
+
+# Doi chieu voi file da cai (nguon su that la configure, khong phai ta).
+CHROOT_STARTSTOP="/usr/lib/domjudge/judge/chroot-startstop.sh"
+for cand in /usr/lib/domjudge/judge/chroot-startstop.sh \
+            /usr/lib/domjudge/chroot-startstop.sh ; do
+    if [ -f "$cand" ]; then
+        CHROOT_STARTSTOP="$cand"
+        break
+    fi
+done
+
+if [ -f "$CHROOT_STARTSTOP" ]; then
+    CHROOT_FROM_SCRIPT=$(sed -n 's/^CHROOTORIGINAL="\(.*\)"$/\1/p' \
+        "$CHROOT_STARTSTOP" | head -1)
+    echo "chroot-startstop.sh khai bao: '${CHROOT_FROM_SCRIPT}'"
+    echo "Script nay se dung        : '${CHROOT_DIR}'"
+    if [ -n "$CHROOT_FROM_SCRIPT" ] && [ "$CHROOT_FROM_SCRIPT" != "$CHROOT_DIR" ]; then
+        echo "CANH BAO: lech nhau! Dung gia tri cua DOMjudge de judgedaemon chay duoc." >&2
+        CHROOT_DIR="$CHROOT_FROM_SCRIPT"
+        echo "          -> CHROOT_DIR = ${CHROOT_DIR}"
+    fi
+else
+    echo "CANH BAO: khong thay chroot-startstop.sh de doi chieu - dung mac dinh ${CHROOT_DIR}" >&2
+fi
+
+# sudoers phai cung duong dan chroot (da sinh luc build, chi kiem tra).
+if [ -f /etc/sudoers.d/domjudge ]; then
+    if grep -q "${CHROOT_DIR}/\*" /etc/sudoers.d/domjudge 2>/dev/null; then
+        echo "[OK] sudoers khop chroot ${CHROOT_DIR}"
+    else
+        echo "CANH BAO: /etc/sudoers.d/domjudge khong nhac toi ${CHROOT_DIR}/*" >&2
+        grep -n 'mount' /etc/sudoers.d/domjudge 2>/dev/null | sed 's/^/     /' >&2 || true
+    fi
+fi
 DJ_MAKE_CHROOT=""
-for cand in /usr/bin/dj_make_chroot /usr/sbin/dj_make_chroot; do
+# Voi --prefix=/usr + FHS: bindir = /usr/bin, nen dj_make_chroot nam o
+# /usr/bin (khong phai /usr/sbin nhu cai dat tu .deb cu). Van thu ca hai.
+for cand in /usr/bin/dj_make_chroot /usr/sbin/dj_make_chroot \
+            /usr/local/bin/dj_make_chroot; do
     if [ -x "$cand" ]; then
         DJ_MAKE_CHROOT="$cand"
         break
     fi
 done
 if [ -z "$DJ_MAKE_CHROOT" ]; then
-    echo "LOI: khong tim thay dj_make_chroot (da tim /usr/bin va /usr/sbin)." >&2
+    echo "LOI: khong tim thay dj_make_chroot (da tim /usr/bin, /usr/sbin, /usr/local/bin)." >&2
     ls -la /usr/bin/dj_* /usr/sbin/dj_* 2>/dev/null >&2 || true
     exit 1
 fi
@@ -661,45 +1078,251 @@ else
 fi
 
 # ---- 8.2 user/group ----
-getent group domjudge-run >/dev/null || groupadd --system domjudge-run
-getent passwd domjudge-run >/dev/null || \
-    useradd -d /nonexistent -g domjudge-run -M -s /bin/false domjudge-run
-getent passwd domjudge-run-0 >/dev/null || \
-    useradd -d /nonexistent -g domjudge-run -M -s /bin/false domjudge-run-0
+# Da tao day du o step 2.1 (domjudge-run-0..3). Chi kiem tra lai.
+# KHONG tao 'domjudge-run' khong co hau to: khong nam trong thiet ke
+# (moi core mot user) va se lam roi cau hinh sudoers/runuser.
+for i in 0 1 2 3; do
+    if ! getent passwd "domjudge-run-$i" >/dev/null 2>&1; then
+        echo "  -> tao bo sung user domjudge-run-$i"
+        useradd -d /nonexistent -g nogroup -M -s /bin/false "domjudge-run-$i"
+    fi
+done
+echo "--- user sandbox ---"
+for i in 0 1 2 3; do
+    printf '  %-16s %s\n' "domjudge-run-$i" "$(id "domjudge-run-$i" 2>/dev/null | cut -c1-80)"
+done
 
 # ---- 8.3 sudoers ----
-if [ ! -f /etc/sudoers.d/domjudge ] && [ -f "${DJ_VERSION_ETC}/sudoers-domjudge" ]; then
-    cp "${DJ_VERSION_ETC}/sudoers-domjudge" /etc/sudoers.d/domjudge
-    chmod 0440 /etc/sudoers.d/domjudge
+#
+# install-judgehost cai sudoers-domjudge vao judgehost_etcdir = /etc/domjudge.
+# File da duoc configure thay placeholder:
+#     @DOMJUDGE_USER@     -> domjudge
+#     @judgehost_bindir@  -> /usr/bin   (FHS: bindir, KHONG phai /usr/sbin)
+#     @judgehost_judgedir@-> /var/lib/domjudge/judgings
+#     @judgehost_chrootdir@-> /chroot/domjudge
+SUDOERS_SRC="${DJ_VERSION_ETC}/sudoers-domjudge"
+SUDOERS_DST="/etc/sudoers.d/domjudge"
+
+if [ ! -f "$SUDOERS_SRC" ]; then
+    echo "LOI: khong thay ${SUDOERS_SRC}" >&2
+    echo "     install-judgehost phai cai file nay. Noi dung ${DJ_VERSION_ETC}:" >&2
+    ls -la "$DJ_VERSION_ETC" 2>&1 | sed 's/^/     /' >&2 || true
+    exit 1
 fi
-grep -q 'includedir /etc/sudoers.d' /etc/sudoers || echo '@includedir /etc/sudoers.d' >> /etc/sudoers
-visudo -c
+
+# File nguon con placeholder = configure chua thay -> sudoers se hong.
+if grep -qE '@[A-Za-z_]+@' "$SUDOERS_SRC"; then
+    echo "LOI: $SUDOERS_SRC con placeholder chua duoc configure thay:" >&2
+    grep -nE '@[A-Za-z_]+@' "$SUDOERS_SRC" | sed 's/^/     /' >&2
+    exit 1
+fi
+
+cp -f "$SUDOERS_SRC" "$SUDOERS_DST"
+chown root:root "$SUDOERS_DST"
+# 0440 BAT BUOC: sudo tu choi file co quyen rong hon (mode phai <= 0440).
+chmod 0440 "$SUDOERS_DST"
+echo "[OK] $SUDOERS_DST"
+
+# ---- 8.3.1 validate bang visudo ----
+# 'visudo -cf FILE' kiem tra cu phap cua rieng file do.
+# Neu file hong, sudo co the tu choi TOAN BO /etc/sudoers.d -> mat quyen
+# sudo cua ca he thong. Phai phat hien ngay tai day.
+if visudo -cf "$SUDOERS_DST"; then
+    echo "[OK] visudo -cf $SUDOERS_DST"
+else
+    echo "LOI: $SUDOERS_DST khong hop le (visudo -cf that bai)." >&2
+    echo "--- noi dung file ---" >&2
+    cat "$SUDOERS_DST" >&2 || true
+    echo "--- kiem tra lai toan bo cau hinh sudo ---" >&2
+    visudo -c 2>&1 | sed 's/^/     /' >&2 || true
+    exit 1
+fi
+
+# Kiem tra lai toan bo cau hinh sudo (goc + cac file trong sudoers.d).
+if ! visudo -c >/tmp/lcoj-visudo.log 2>&1; then
+    echo "LOI: 'visudo -c' that bai - cau hinh sudo tong khong hop le:" >&2
+    cat /tmp/lcoj-visudo.log >&2 || true
+    exit 1
+fi
+tail -5 /tmp/lcoj-visudo.log
 
 # ---- 8.4 systemd units cho judgehost ----
-# install-judgehost khong cai .service; ta lay tu source.
+#
+# ⚠ HAI BUG DA SUA O DAY:
+#
+#  BUG 1: /usr/sbin -> /usr/bin
+#    configure.ac (FHS): judgehost_bindir = $bindir
+#    Voi --prefix=/usr thi $bindir = /usr/bin. Cac binary judgedaemon,
+#    runguard, create_cgroups duoc `make install-judgehost` cai vao
+#    /usr/bin (judge/Makefile: INSTALL_PROG -t $(judgehost_bindir)).
+#    Script cu ghi @judgehost_bindir@ -> /usr/sbin => service tro toi
+#    /usr/sbin/judgedaemon KHONG TON TAI => judgedaemon@0 khong start duoc.
+#
+#  BUG 2: domjudge-judgedaemon@.service KHONG co muc [Install]
+#    Template goc chi co [Unit] va [Service]. `systemctl enable` mot unit
+#    khong co [Install] se bao:
+#        The unit files have no installation config ...
+#    va KHONG tao symlink nao => judgedaemon khong tu chay khi boot.
+#    Ta them [Install] WantedBy=multi-user.target - dung chung dich voi
+#    create-cgroups.service va domjudge-judgehost.target.
 JUDGE_SRC="${SRC_DIR}/judge"
-if [ -d "$JUDGE_SRC" ]; then
-    sed 's|@judgehost_bindir@|/usr/sbin|g' \
-        "${JUDGE_SRC}/create-cgroups.service.in" > /etc/systemd/system/create-cgroups.service
-    sed -e 's|@judgehost_bindir@|/usr/sbin|g' \
-        -e 's|@DOMJUDGE_USER@|domjudge|g' \
-        "${JUDGE_SRC}/domjudge-judgedaemon@.service.in" > /etc/systemd/system/domjudge-judgedaemon@.service
-    cp "${JUDGE_SRC}/domjudge-judgehost.target" /etc/systemd/system/domjudge-judgehost.target
-else
+if [ ! -d "$JUDGE_SRC" ]; then
     echo "LOI: khong thay source judge/ trong $JUDGE_SRC" >&2
     exit 1
 fi
 
+# Bindir thuc te: binary phai ton tai o day truoc khi ghi service.
+JUDGE_BINDIR="/usr/bin"
+for b in judgedaemon runguard create_cgroups; do
+    if [ ! -x "${JUDGE_BINDIR}/${b}" ]; then
+        echo "LOI: khong thay ${JUDGE_BINDIR}/${b}" >&2
+        echo "     'make install-judgehost' phai cai vao day." >&2
+        echo "     Thu tim trong /usr/bin /usr/sbin /usr/local/bin:" >&2
+        ls -l /usr/bin/judgedaemon /usr/sbin/judgedaemon \
+              /usr/local/bin/judgedaemon 2>/dev/null | sed 's/^/     /' >&2 || true
+        exit 1
+    fi
+    echo "  [OK] ${JUDGE_BINDIR}/${b}"
+done
+
+sed "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
+    "${JUDGE_SRC}/create-cgroups.service.in" \
+    > /etc/systemd/system/create-cgroups.service
+
+sed -e "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
+    -e 's|@DOMJUDGE_USER@|domjudge|g' \
+    "${JUDGE_SRC}/domjudge-judgedaemon@.service.in" \
+    > /etc/systemd/system/domjudge-judgedaemon@.service
+
+# Them [Install] vao judgedaemon@.service (template goc thieu).
+if ! grep -q '^\[Install\]' /etc/systemd/system/domjudge-judgedaemon@.service; then
+    cat >> /etc/systemd/system/domjudge-judgedaemon@.service <<'UNIT'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    echo "[OK] da them [Install] vao domjudge-judgedaemon@.service"
+else
+    echo "[OK] domjudge-judgedaemon@.service da co [Install]"
+fi
+
+cp -f "${JUDGE_SRC}/domjudge-judgehost.target" \
+    /etc/systemd/system/domjudge-judgehost.target
+
+# Kiem tra placeholder con sot lai -> service se hong.
+for u in create-cgroups.service domjudge-judgedaemon@.service; do
+    if grep -qE '@[A-Za-z_]+@' "/etc/systemd/system/$u"; then
+        echo "LOI: /etc/systemd/system/$u con placeholder chua thay:" >&2
+        grep -nE '@[A-Za-z_]+@' "/etc/systemd/system/$u" | sed 's/^/     /' >&2
+        exit 1
+    fi
+done
+
+echo "--- create-cgroups.service ---"
+grep -E 'ExecStart|WantedBy' /etc/systemd/system/create-cgroups.service | sed 's/^/  /'
+echo "--- domjudge-judgedaemon@.service ---"
+grep -E 'ExecStart|^User=|WantedBy' /etc/systemd/system/domjudge-judgedaemon@.service | sed 's/^/  /'
+
 systemctl daemon-reload
+
+# create-cgroups.service: Type=oneshot, RemainAfterExit=true.
+# 'enable' tao symlink cho lan boot sau; 'start' chay ngay bay gio de cac
+# cgroup ton tai truoc khi judgedaemon can.
 systemctl enable create-cgroups.service
 systemctl enable domjudge-judgehost.target
+systemctl enable domjudge-judgedaemon@0.service
+
+# enable la mot chuyen; kiem tra symlink THAT SU duoc tao.
+JD_ENABLED=0
+for i in $(seq 1 20); do
+    if [ -L /etc/systemd/system/multi-user.target.wants/domjudge-judgedaemon@0.service ]; then
+        JD_ENABLED=1
+        echo "[OK] judgedaemon@0 da duoc enable (co symlink)"
+        break
+    fi
+    sleep 1
+done
+if [ "$JD_ENABLED" -ne 1 ]; then
+    echo "CANH BAO: khong thay symlink enable cho domjudge-judgedaemon@0.service" >&2
+    # Khong dung 'ls | grep' (shellcheck SC2010): glob truc tiep, chiu duoc
+    # ten file co ky tu dac biet.
+    for f in /etc/systemd/system/multi-user.target.wants/*domjudge*; do
+        [ -e "$f" ] || continue
+        echo "     $f" >&2
+    done
+fi
+
 systemctl start create-cgroups.service
 
-if /usr/sbin/create_cgroups; then
+if ! systemctl is-active --quiet create-cgroups.service; then
+    echo "CANH BAO: create-cgroups.service khong o trang thai active." >&2
+    systemctl status create-cgroups.service --no-pager -l 2>&1 | tail -20 >&2 || true
+fi
+
+# Tao lai cgroup bang tay de kiem tra truoc khi dong image.
+if "${JUDGE_BINDIR}/create_cgroups"; then
     echo "create_cgroups: OK"
 else
     echo "CANH BAO: create_cgroups tra ve khac 0." >&2
 fi
+
+# ---- 8.5 cgroup v2: memory + swap accounting qua GRUB ----
+#
+# judgedaemon gioi han bo nho bai nop bang cgroup. Tren Debian 12 (cgroup v2)
+# kernel chi bat memory/swap accounting khi co tham so boot:
+#     cgroup_enable=memory swapaccount=1
+# Thieu no thi runguard khong dat duoc MemoryLimit -> bai nop co the dung
+# vo han bo nho cua may ao.
+echo "--- cgroup hien tai: $(stat -fc %T /sys/fs/cgroup) ---"
+
+GRUB_FILE="/etc/default/grub"
+GRUB_FLAGS="cgroup_enable=memory swapaccount=1"
+
+if [ ! -f "$GRUB_FILE" ]; then
+    echo "CANH BAO: khong thay $GRUB_FILE - bo qua cau hinh cgroup o GRUB." >&2
+    echo "         (may ao co the boot bang kernel command line truc tiep)" >&2
+else
+    if grep -q "^GRUB_CMDLINE_LINUX_DEFAULT=" "$GRUB_FILE"; then
+        # Chi them neu chua co, tranh lap lai moi lan chay lai script.
+        if grep "^GRUB_CMDLINE_LINUX_DEFAULT=" "$GRUB_FILE" | grep -q 'cgroup_enable=memory'; then
+            echo "[OK] GRUB da co cgroup_enable=memory"
+        else
+            sed -i "s/^GRUB_CMDLINE_LINUX_DEFAULT=\"\([^\"]*\)\"/GRUB_CMDLINE_LINUX_DEFAULT=\"\1 ${GRUB_FLAGS}\"/" \
+                "$GRUB_FILE"
+            echo "[OK] da them '${GRUB_FLAGS}' vao GRUB_CMDLINE_LINUX_DEFAULT"
+        fi
+    else
+        echo "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet ${GRUB_FLAGS}\"" >> "$GRUB_FILE"
+        echo "[OK] da tao dong GRUB_CMDLINE_LINUX_DEFAULT"
+    fi
+
+    echo "--- $GRUB_FILE ---"
+    grep '^GRUB_CMDLINE_LINUX' "$GRUB_FILE" | sed 's/^/  /'
+
+    # update-grub sinh /boot/grub/grub.cfg tu cac file tren.
+    if update-grub >/tmp/lcoj-update-grub.log 2>&1; then
+        echo "[OK] update-grub"
+        tail -5 /tmp/lcoj-update-grub.log | sed 's/^/  /'
+    else
+        echo "CANH BAO: update-grub that bai - cgroup co the khong duoc bat." >&2
+        tail -20 /tmp/lcoj-update-grub.log >&2 || true
+    fi
+
+    # Kiem chung: tham so phai co mat trong grub.cfg THAT SU duoc boot.
+    if [ -f /boot/grub/grub.cfg ]; then
+        if grep -q 'cgroup_enable=memory' /boot/grub/grub.cfg; then
+            echo "[OK] grub.cfg co cgroup_enable=memory"
+        else
+            echo "CANH BAO: grub.cfg KHONG co cgroup_enable=memory" >&2
+        fi
+    fi
+fi
+
+# Kiem tra cgroup controller ngay bay gio (chua reboot nen co the chua co).
+if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+    echo "cgroup.controllers: $(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null)"
+fi
+
 
 # -----------------------------------------------------------------------------
 step "9. Kiem tra API + web truoc khi dong image"
@@ -750,20 +1373,27 @@ cat > /root/BASE-DOMJUDGE-THONG-TIN.txt <<EOF
 LCOJ - BASE DOMJUDGE IMAGE
 ===========================
 Phien ban DOMjudge : ${DOMJUDGE_VERSION}
-Cai tu             : source (--enable-fhs)
-Web server         : Apache + PHP $(php -r 'echo PHP_VERSION;' 2>/dev/null || echo '?')
-Duong dan web      : http://localhost/
+Cai tu             : source (--enable-fhs --prefix=/usr)
+User chay          : domjudge (KHONG phai root)
+User sandbox       : domjudge-run-0..3 (group nogroup), moi core mot user
+Web server         : nginx + php-fpm (PHP $(php -r 'echo PHP_VERSION;' 2>/dev/null || echo '?'))
+Nginx site         : /etc/nginx/sites-enabled/domjudge -> ${DJ_VERSION_ETC}/nginx-conf
+Nginx inner        : ${DJ_VERSION_ETC}/nginx-conf-inner (da chinh ve goc /)
+PHP-FPM pool       : /etc/php/$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null)/fpm/pool.d/domjudge.conf
+Duong dan web      : http://localhost/   (KHONG phai /domjudge/)
 Base URL da sua    : ${DJ_VERSION_ETC}/domserver-static.php
 Database           : MariaDB, user trong ${DJ_VERSION_ETC}/dbpasswords.secret
 Admin password     : ${DJ_VERSION_ETC}/initial_admin_password.secret
 Chroot cham bai    : ${CHROOT_DIR}
+Cgroup             : cgroup_enable=memory swapaccount=1 (trong GRUB)
+Sudoers            : /etc/sudoers.d/domjudge (0440, da visudo -cf)
 
 Image nay la BASE - chua co LCOJ customizations.
 build-portable-windows.yml se them: custom-ui, LCOJ-Client.zip,
 va dat mat khau admin co dinh.
 
 Dich vu:
-$(systemctl is-enabled mariadb apache2 create-cgroups.service domjudge-judgehost.target 2>/dev/null || true)
+$(systemctl is-enabled mariadb nginx php*-fpm create-cgroups.service domjudge-judgehost.target domjudge-judgedaemon@0.service 2>&1 || true)
 EOF
 chmod 600 /root/BASE-DOMJUDGE-THONG-TIN.txt
 

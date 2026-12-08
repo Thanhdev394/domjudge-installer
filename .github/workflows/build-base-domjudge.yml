@@ -209,23 +209,49 @@ jobs:
           # Nhung van kiem tra noi dung tarball ngay tai day de biet truoc
           # se phai bootstrap hay khong - doc log la biet ngay, khong phai
           # doi den luc make moi ro.
+          # -----------------------------------------------------------------
+          # ⚠ BUG SIGPIPE DA SUA O DAY (tar exit 141)
+          #
+          #   SAI:  tar -tzf X | grep -qx "..."      <- grep -q thoat NGAY khi
+          #         khop dong dau tien, dong pipe som. tar dang con ghi tiep
+          #         thi bi SIGPIPE -> chet voi status 141. Script co
+          #         `set -o pipefail` nen exit code cua ca pipeline = 141
+          #         => step FAIL du grep da "thanh cong".
+          #
+          #         Trieu chung: "tau -tzf | grep" bao loi ngau nhien, luc
+          #         duoc luc khong, tuy vi tri dong khop trong tarball.
+          #
+          #   DUNG: liet ke tarball ra FILE mot lan, roi grep tren file.
+          #         tar chay den het, khong ai dong pipe giua chung.
+          #         Them 3 lan grep chi ton mot lan doc tarball (~50 MB,
+          #         nhanh hon nhieu so voi tar 3 lan).
+          # -----------------------------------------------------------------
+          TAR_LIST=$(mktemp)
+          if ! tar -tzf domjudge.tar.gz > "$TAR_LIST" 2>/tmp/tar-list-err.log; then
+            echo "[FAIL] khong doc duoc domjudge.tar.gz:"
+            cat /tmp/tar-list-err.log
+            exit 1
+          fi
+
           echo "--- Noi dung goc cua tarball ---"
-          TOPDIR=$(tar -tzf domjudge.tar.gz | sed -n '1p' | cut -d/ -f1)
+          TOPDIR=$(sed -n '1p' "$TAR_LIST" | cut -d/ -f1)
           echo "Thu muc goc: $TOPDIR/"
 
-          if tar -tzf domjudge.tar.gz | grep -qx "${TOPDIR}/configure"; then
+          # grep tren FILE (khong pipe) -> khong the SIGPIPE
+          if grep -qx "${TOPDIR}/configure" "$TAR_LIST"; then
             echo "  co ./configure  -> khong can bootstrap"
           else
             echo "  KHONG co ./configure -> guest-install.sh se bootstrap (make configure)"
           fi
-          if tar -tzf domjudge.tar.gz | grep -q "^${TOPDIR}/webapp/vendor/"; then
+          if grep -q "^${TOPDIR}/webapp/vendor/" "$TAR_LIST"; then
             echo "  co webapp/vendor -> khong can composer install"
           else
             echo "  KHONG co webapp/vendor -> guest-install.sh se chay composer"
           fi
 
           # Dem so file: 321 MB / ~14000 file la ly do chep tarball nhanh hon
-          echo "So file trong tarball: $(tar -tzf domjudge.tar.gz | wc -l)"
+          echo "So file trong tarball: $(wc -l < "$TAR_LIST")"
+          rm -f "$TAR_LIST"
 
       # ---------------------------------------------------------------------
       #  4. MO RONG DIA (phai lam TRUOC khi boot)
@@ -320,9 +346,29 @@ jobs:
           if VIRTDF=$(virt-df -a work.qcow2 --csv 2>&1); then
             echo "virt-df:"
             echo "$VIRTDF" | sed 's/^/  /'
+            # ⚠ COT DA SUA: --csv cua virt-df co 6 cot, KHONG phai 5
+            #
+            #   Virtual Machine,Filesystem,1K-blocks,Used,Available,Use%
+            #   "test1.img","/dev/sda1",101086,19290,76577,19.1%
+            #     $1              $2        $3      $4    $5     $6
+            #
+            #   Code cu dung $1 (ten image) va $4 (Used) -> khong bao gio
+            #   khop /dev/sda1, va neu co khop thi doc nham cot "Used"
+            #   thay vi "Available". Ket qua: AVAIL_KB luon rong nen buoc
+            #   kiem tra cho trong bi bo qua trong im lang.
+            #
+            #   Dung: $2 = filesystem, $5 = Available (KB, vi 1K-blocks)
+            # LUU Y: virt-df boc MOI truong trong dau ngoac kep:
+            #     "work.qcow2","/dev/sda1",101086,19290,76577,19.1%
+            # Nen phai bo quote o $2 TRUOC khi so khop regex, neu khong
+            # $2 = "/dev/sda1" (co quote) va /\/dev\/(s|v)da1$/ KHONG khop.
             AVAIL_KB=$(echo "$VIRTDF" | awk -F, '
-              NR>1 && ($1 ~ /\/dev\/(s|v)da1$/) {
-                gsub(/ /,"",$4); print int($4/1024); exit
+              NR>1 {
+                fs = $2; gsub(/"/, "", fs); gsub(/ /, "", fs)
+                if (fs ~ /\/dev\/(s|v)da1$/) {
+                  avail = $5; gsub(/"/, "", avail); gsub(/ /, "", avail)
+                  print int(avail/1024); exit
+                }
               }')
             PAYLOAD_KB=$(du -sk payload | cut -f1)
             if [ -n "$AVAIL_KB" ]; then
@@ -356,7 +402,12 @@ jobs:
 
           echo "Kiem tra file da vao image:"
           virt-ls -a work.qcow2 /root/ || true
-          virt-ls -al -a work.qcow2 /root/ | grep -E 'domjudge|guest-install' || true
+          # ⚠ '-al' -> '-l': virt-ls KHONG co tuy chon '-a' kem trong '-al'.
+          #   '-a' la --add (them disk image), va no CAN mot tham so.
+          #   Viet '-al' lam getopt co the hieu la '-a l' => coi "l" la ten
+          #   file image -> "no such file or directory" hoac tuong tu.
+          #   Chi dung '-l' (long listing); '-a' rieng da co sau do.
+          virt-ls -l -a work.qcow2 /root/ | grep -E 'domjudge|guest-install' || true
 
       # ---------------------------------------------------------------------
       #  6. CLOUD-INIT: chay guest-install.sh duoi systemd THAT
@@ -580,14 +631,44 @@ jobs:
           fi
 
           echo "--- File quan trong ben trong image ---"
+          # Duong dan theo --enable-fhs --prefix=/usr (xem guest-install.sh 4.3):
+          #   webapp : /usr/share/domjudge/webapp
+          #   etc    : /etc/domjudge
+          # Web server la NGINX (khong con apache2) nen kiem tra
+          # sites-enabled/domjudge thay vi file conf cua apache2.
           for f in /usr/share/domjudge/webapp/bin/console \
                    /etc/domjudge/dbpasswords.secret \
-                   /etc/apache2/sites-available/000-lcoj-domjudge.conf; do
+                   /etc/domjudge/nginx-conf \
+                   /etc/domjudge/nginx-conf-inner \
+                   /etc/domjudge/domjudge-fpm.conf \
+                   /etc/domjudge/restapi.secret \
+                   /etc/domjudge/sudoers-domjudge \
+                   /etc/sudoers.d/domjudge ; do
             if virt-ls -a work.qcow2 "$(dirname "$f")" 2>/dev/null | grep -qx "$(basename "$f")"; then
               echo "  [OK]   $f"
             else
               echo "  [FAIL] thieu $f"
               exit 1
+            fi
+          done
+
+          # Symlink: virt-ls khong hien dich cua symlink, kiem tra qua readlink.
+          echo "--- Symlink cau hinh web ---"
+          for f in /etc/nginx/sites-enabled/domjudge \
+                   /etc/php/8.2/fpm/pool.d/domjudge.conf ; do
+            if virt-ls -a work.qcow2 "$(dirname "$f")" 2>/dev/null | grep -qx "$(basename "$f")"; then
+              echo "  [OK]   $f"
+            else
+              echo "  [CANH BAO] khong thay $f"
+            fi
+          done
+
+          echo "--- Nginx binary + php-fpm (phai la nginx, KHONG phai apache2) ---"
+          for f in /usr/sbin/nginx /usr/sbin/php-fpm8.2 ; do
+            if virt-ls -a work.qcow2 "$(dirname "$f")" 2>/dev/null | grep -qx "$(basename "$f")"; then
+              echo "  [OK]   $f"
+            else
+              echo "  [CANH BAO] khong thay $f"
             fi
           done
 
