@@ -41,6 +41,27 @@ cat /etc/os-release | head -3
 uname -r
 echo "Kernel cgroup: $(stat -fc %T /sys/fs/cgroup)"
 
+# QUAN TRONG: phai thay partition root DA duoc mo rong truoc khi cai.
+# qemu-img resize chi mo rong container qcow2, KHONG dung toi /dev/sda1 -
+# partition van 2.9 GB va apt se lam day dia. build-domjudge-vm.sh dung
+# virt-resize --expand /dev/sda1 de mo rong that; dong duoi xac nhan dieu do
+# ngay tai day, de neu co gi sai thi fail som chu khong chet giua apt.
+# (DISK_SIZE cua script build KHONG duoc truyen vao guest, nen chi in kich
+#  thuoc that cua filesystem chu khong doi chieu voi tham so --disk-size.)
+echo "Dung luong partition root (da mo rong boi virt-resize --expand /dev/sda1):"
+df -h /
+AVAIL_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
+echo "Con trong: $((AVAIL_KB / 1024)) MB"
+# DOMjudge + mariadb + php + chroot can khoang 4 GB. Duoi 3 GB la chac chan
+# se het dia giua chung -> bao loi ro rang ngay bay gio.
+if [ "$AVAIL_KB" -lt 3000000 ]; then
+    echo ""
+    echo "LOI: chi con $((AVAIL_KB / 1024)) MB tren / - qua it de cai DOMjudge."
+    echo "     Partition root CHUA duoc mo rong. Kiem tra buoc virt-resize"
+    echo "     trong build-domjudge-vm.sh (--expand /dev/sda1)."
+    exit 1
+fi
+
 # -----------------------------------------------------------------------------
 step "1. debconf - tra loi san moi cau hoi cai dat"
 
