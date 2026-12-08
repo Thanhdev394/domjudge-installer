@@ -34,7 +34,15 @@ IMAGE_URL="https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-gener
 # deu can no). GitHub Actions khong giu /tmp giua cac job, nhung trong CUNG
 # mot job thi co -> dat o RUNNER_TEMP de tranh tai 340 MB hai lan.
 BASE_IMAGE_CACHE="${RUNNER_TEMP:-/var/tmp}/lcoj-debian-base.qcow2"
-SRC_TARBALL="https://codeload.github.com/DOMjudge/domjudge/tar.gz/refs/tags/${DOMJUDGE_VERSION}"
+# UU TIEN tarball RELEASE CHINH THUC cua domjudge.org: no da kem san
+# ./configure, webapp/vendor/ va tai lieu da build -> khong phai bootstrap
+# trong may ao (nhanh hon nhieu va it rui ro hon).
+# Du phong: tarball tu GitHub (git-export, KHONG co configure/vendor).
+# guest-install.sh xu ly duoc CA HAI kieu (xem phan bootstrap o do), nen
+# du dung link nao thi build van chay - chi khac thoi gian.
+SRC_TARBALL_PRIMARY="https://www.domjudge.org/releases/domjudge-${DOMJUDGE_VERSION}.tar.gz"
+SRC_TARBALL_FALLBACK="https://codeload.github.com/DOMjudge/domjudge/tar.gz/refs/tags/${DOMJUDGE_VERSION}"
+SRC_TARBALL="$SRC_TARBALL_PRIMARY"
 
 usage() {
     cat <<EOF
@@ -81,7 +89,7 @@ if [ "$CHECK_ONLY" != "1" ]; then
 fi
 [ -f "$GUEST_SCRIPT" ]    || { echo "Khong thay guest-install.sh canh script nay" >&2; exit 2; }
 
-log() { echo ""; echo ">>> $*"; }
+log() { echo ""; echo ">>> $*"; return 0; }
 
 # ------------------------------------------------------------------ che do KVM
 # /dev/kvm ton tai tren runner. Don gian nhat: kiem tra doc/ghi duoc khong.
@@ -376,11 +384,39 @@ else
 fi
 ls -l "${WORK_DIR}/base.qcow2"
 
-log "Tai source DOMjudge ${DOMJUDGE_VERSION} (~7 MB)"
-curl -fsSL --retry 3 --retry-delay 5 -o "${WORK_DIR}/domjudge.tar.gz" "$SRC_TARBALL"
+# Tai tarball release chinh thuc truoc; neu that bai (mang, 404, phien ban
+# chua phat hanh) thi roi ve tarball GitHub. Ca hai deu giai nen ra cung mot
+# ten thu muc 'domjudge-<VERSION>'.
 mkdir -p "${WORK_DIR}/payload"
+SRC_OK=0
+log "Tai source DOMjudge ${DOMJUDGE_VERSION} tu domjudge.org (release chinh thuc)"
+if curl -fsSL --retry 2 --retry-delay 5 -o "${WORK_DIR}/domjudge.tar.gz" \
+        "$SRC_TARBALL_PRIMARY"; then
+    SRC_OK=1
+else
+    echo "  (khong tai duoc tu domjudge.org - thu GitHub)"
+fi
+if [ "$SRC_OK" != "1" ]; then
+    log "Tai source DOMjudge ${DOMJUDGE_VERSION} tu GitHub (git-export, can bootstrap)"
+    SRC_TARBALL="$SRC_TARBALL_FALLBACK"
+    curl -fsSL --retry 3 --retry-delay 5 -o "${WORK_DIR}/domjudge.tar.gz" "$SRC_TARBALL"
+fi
+echo "  tarball: ${SRC_TARBALL}"
 tar -xzf "${WORK_DIR}/domjudge.tar.gz" -C "${WORK_DIR}/payload"
 mv "${WORK_DIR}/payload/domjudge-${DOMJUDGE_VERSION}" "${WORK_DIR}/payload/domjudge-src"
+
+# Bao truoc trong log la se phai bootstrap hay khong - de doc log la biet
+# ngay, khong phai doi den luc make moi ro.
+if [ -f "${WORK_DIR}/payload/domjudge-src/configure" ]; then
+    echo "  co ./configure  -> khong can bootstrap"
+else
+    echo "  KHONG co ./configure -> guest-install.sh se bootstrap (make configure)"
+fi
+if [ -d "${WORK_DIR}/payload/domjudge-src/webapp/vendor" ]; then
+    echo "  co webapp/vendor -> khong can composer install"
+else
+    echo "  KHONG co webapp/vendor -> guest-install.sh se chay composer"
+fi
 echo "Source DOMjudge: $(du -sh "${WORK_DIR}/payload/domjudge-src" | cut -f1)"
 
 # ------------------------------------------------------------------ payload
