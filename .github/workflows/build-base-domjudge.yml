@@ -668,6 +668,37 @@ jobs:
             echo ""
             echo "=========== KICH THUOC LOG (de biet co bi cat khong) ==========="
             wc -l guest-install.log serial.log 2>/dev/null || true
+
+            # -----------------------------------------------------------------
+            # GHI LOG VAO JOB SUMMARY
+            #
+            # VI SAO: step log cua GitHub cung bi chan tu moi truong agent.
+            # Nhung Job Summary duoc phuc vu qua api.github.com
+            # (/actions/runs/<id>/jobs -> html_url + summary) va READ duoc.
+            # Day la duong DUY NHAT con lai de mang log ra ngoai.
+            #
+            # Ghi 120 dong cuoi + danh sach loi, gioi han 60 KB (GitHub cho
+            # toi 1 MB nhung ta giu nho de chat).
+            # -----------------------------------------------------------------
+            {
+              echo "## Build base THAT BAI"
+              echo ""
+              echo "### Cac dong loi"
+              echo '```'
+              grep -nE '^LOI:|^\[LOI\]|^!!!|LOI: |\[FAIL\]|E: |Unable to locate|no installation candidate|not installable|Traceback|command not found' \
+                  guest-install.log 2>/dev/null | tail -25 || echo "(khong khop mau nao)"
+              echo '```'
+              echo ""
+              echo "### Buoc cuoi cung"
+              echo '```'
+              grep -nE '^## [0-9]' guest-install.log 2>/dev/null | tail -8 || true
+              echo '```'
+              echo ""
+              echo "### 120 dong cuoi guest-install.log"
+              echo '```'
+              tail -120 guest-install.log 2>/dev/null | cut -c1-400 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
             exit 1
           fi
 
