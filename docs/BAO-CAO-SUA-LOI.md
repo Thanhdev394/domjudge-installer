@@ -268,6 +268,50 @@ Mọi thay đổi đều qua các cổng kiểm tra của repo:
 
 ---
 
+## Kết quả cuối cùng
+
+`lcoj-portable-38` — build **thành công**, zip 899.51 MB.
+
+```
+Bom LCOJ customizations vao image                        = success
+Kiem thu smoke -snapshot (/login 200 + giu cong + ...)   = success
+Tao LCOJ-Portable-Windows.zip                            = success
+```
+
+Trước đó release 37 đã chứng minh 2 fix chạy đúng qua console thật:
+
+```
+Started mariadb.service          <- mariadb TRUOC
+Started nginx.service            <- nginx sau mariadb
+Started php8.2-fpm.service       <- php-fpm sau nginx
+Starting domjudge-judgedaemon    <- daemon SAU CUNG (drop-in After=)
+network-online.target reached
+port_18080_listen=1   host_curl_18080=200   <- /login tra 200
+```
+
+Thứ tự này đảo ngược hoàn toàn so với lỗi gốc (`judgedaemon` chết trước khi `php8.2-fpm`/`nginx`/`mariadb` lên).
+
+---
+
+## Bug của chính công cụ kiểm thử — 8 vòng
+
+Tôi ghi lại vì chúng từng che mất sự thật, và mỗi cái đều tốn một lần chạy CI.
+
+| # | Triệu chứng | Nguyên nhân thật |
+|---|---|---|
+| 1 | console treo 2.5s | `-machine q35` + `-m 3072` |
+| 2 | console treo 2.78s | `-m 3072` |
+| 3 | console treo 3.07s | `-m 3072` |
+| 4 | console treo 3.8s | `-cpu max` (bản đã boot được dùng `ACCEL=()` rỗng) |
+| 5 | `WAIT=300s` fail | tưởng thiếu thời gian; thực ra console mới tới 2.5s |
+| 6 | `qemu=alive` nhưng không có log | chẩn đoán chỉ in ra stdout, mà stdout của step không đọc được |
+| 7 | `ELAPSED=5s` với `WAIT_CONFIG=1500s` | **`for _ in $(seq 1 1500)`** — trong bash `_` là biến đặc biệt, shell ghi đè mỗi lệnh, nên `$((_ % 30))` tính ra rác và vòng lặp không đếm được |
+| 8 | `host_curl_18080=200` mà vẫn báo FAIL | chính là hệ quả của #7: `/login` đã lên nhưng vòng lặp đã thoát từ lâu |
+
+Bài học: khi log CI không đọc được, phải **ghi chẩn đoán vào file rồi đẩy lên release body** ngay từ đầu — không phải in ra stdout.
+
+---
+
 ## Rủi ro còn lại
 
 1. **Môi trường CI không có `/dev/kvm`** nên phải dùng TCG; việc boot chậm hơn nhiều so
