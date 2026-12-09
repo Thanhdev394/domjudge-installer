@@ -356,11 +356,12 @@ start "" /MIN "%QEMU_EXE%" ^
     -smp 4 ^
     -m %RAM_MB% ^
     -drive "file=%IMAGE%,if=virtio,format=qcow2,cache=writeback" ^
-    -netdev user,id=net0,hostfwd=tcp::%PORT%-:8080 ^
+    -netdev user,id=net0,hostfwd=tcp:0.0.0.0:%PORT%-:8080 ^
     -device virtio-net-pci,netdev=net0 ^
     -monitor tcp:127.0.0.1:%MONPORT%,server,nowait ^
     -display none ^
     -serial "file:%LOGFILE%" ^
+    -qmp tcp:127.0.0.1:4444,server,nowait ^
     -rtc base=utc,clock=host
 
 REM ---------------------------------------------------------------------
@@ -408,12 +409,14 @@ if defined QPID (
 :mo_trinh_duyet
 echo.
 echo  Dang doi DOMjudge san sang (toi da 210 giay)...
+REM  Cho /login tra dung 200. KHONG chap nhan 404/500: trang loi khong
+REM  phai la phong thi san sang.
 set /A DEM=0
 
 :doi_web
 set /A DEM+=1
 powershell -NoLogo -NoProfile -Command ^
-  "try { $r = Invoke-WebRequest -Uri 'http://localhost:%PORT%/' -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop; if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 500) { exit 0 } else { exit 1 } } catch { exit 1 }"
+  "try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:%PORT%/login' -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop; if ($r.StatusCode -eq 200) { exit 0 } else { exit 1 } } catch { exit 1 }"
 if not errorlevel 1 goto :web_san_sang
 
 if %DEM% GEQ 70 goto :web_het_gio
@@ -442,7 +445,7 @@ goto :ket_thuc
 :web_het_gio
 echo.
 echo.
-echo  [CANH BAO] Chua truy cap duoc http://localhost:%PORT%/ sau 210 giay.
+echo  [CANH BAO] http://127.0.0.1:%PORT%/login CHUA tra 200 sau 210 giay.
 echo.
 echo  Cac buoc kiem tra:
 echo    1. Xem file qemu-console.log ^(loi boot cua may ao^).
@@ -507,8 +510,8 @@ REM ============================================================================
 cd /d "%~dp0"
 echo.
 echo  [3b] Dang mo Firewall cho cong 8080 (quyen Admin da co)...
-netsh advfirewall firewall delete rule name="LCOJ-Server-8080" >nul 2>&1
-netsh advfirewall firewall add rule name="LCOJ-Server-8080" dir=in action=allow protocol=TCP localport=8080 profile=any remoteip=LocalSubnet description="LCOJ phong thi" >nul 2>&1
+netsh advfirewall firewall delete rule name="LCOJ-8080" >nul 2>&1
+netsh advfirewall firewall add rule name="LCOJ-8080" dir=in action=allow protocol=TCP localport=8080 profile=any remoteip=LocalSubnet description="LCOJ phong thi" >nul 2>&1
 if errorlevel 1 (
     echo  [LOI] netsh that bai.
     timeout /t 3 >nul

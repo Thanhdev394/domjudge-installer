@@ -594,8 +594,8 @@ cat > "${JD_DROPIN_DIR}/override.conf" <<DROPIN_EOF
 [Unit]
 # Cho API san sang TRUOC khi daemon goi. Thieu dong nay = daemon chet ngay
 # sau boot (bang chung: qemu-console.log cua base-domjudge-v1).
-After=network-online.target mariadb.service nginx.service ${PHPFPM_UNIT}
-Wants=network-online.target mariadb.service nginx.service ${PHPFPM_UNIT}
+After=network.target mariadb.service nginx.service ${PHPFPM_UNIT}
+Wants=mariadb.service nginx.service ${PHPFPM_UNIT}
 StartLimitIntervalSec=0
 
 [Service]
@@ -617,7 +617,20 @@ sed 's/^/     /' "${JD_DROPIN_DIR}/override.conf"
 
 # ---- 4b.6 Mui gio: Asia/Ho_Chi_Minh --------------------------------------
 # Trong chroot khong co systemd -> ghi truc tiep /etc/timezone + localtime.
-echo "--- 4b.6 mui gio Asia/Ho_Chi_Minh ---"
+echo "--- 4b.6 hostname + mui gio ---"
+# Hostname co dinh: JUDGEHOST_NAME trong domjudge ben trong guest lay theo
+# hostname, va /etc/hosts phai khop de khong treo khi phan giai ten.
+echo 'lcoj-base' > /etc/hostname
+if grep -q '^127.0.1.1' /etc/hosts 2>/dev/null; then
+    sed -i 's/^127\.0\.1\.1.*/127.0.1.1\tlcoj-base/' /etc/hosts
+else
+    echo '127.0.1.1	lcoj-base' >> /etc/hosts
+fi
+echo "     /etc/hostname  : $(cat /etc/hostname)"
+echo "     /etc/hosts     : $(grep -E '^127.0.1.1' /etc/hosts)"
+
+# Mui gio: giu gio dia phuong hien thi dung va nhat ky de doi chieu.
+echo "--- 4b.6b mui gio Asia/Ho_Chi_Minh ---"
 echo 'Asia/Ho_Chi_Minh' > /etc/timezone
 ln -sfn /usr/share/zoneinfo/Asia/Ho_Chi_Minh /etc/localtime
 echo "     /etc/timezone  : $(cat /etc/timezone)"
@@ -634,6 +647,12 @@ grep -q 'absolute_redirect off;' "$NGINX_CONF" \
     && echo "  [OK] drop-in co noi dung" || { echo "  [FAIL] drop-in rong" >&2; CHK_FAIL=1; }
 [ "$(cat /etc/timezone)" = 'Asia/Ho_Chi_Minh' ] \
     && echo "  [OK] timezone Asia/Ho_Chi_Minh" || { echo "  [FAIL] timezone" >&2; CHK_FAIL=1; }
+[ "$(cat /etc/hostname)" = 'lcoj-base' ] \
+    && echo "  [OK] hostname lcoj-base" || { echo "  [FAIL] hostname" >&2; CHK_FAIL=1; }
+grep -q '^fastcgi_param SERVER_PORT \$lcoj_server_port;' "$NGINX_INNER" 2>/dev/null \
+    && echo "  [OK] fastcgi_param SERVER_PORT da ghi de" || { echo "  [FAIL] SERVER_PORT" >&2; CHK_FAIL=1; }
+grep -qE "http://127.0.0.1:${LCOJ_WEB_PORT}/" "$RA_SECRET" 2>/dev/null \
+    && echo "  [OK] restapi.secret tro 127.0.0.1:${LCOJ_WEB_PORT}" || { echo "  [CANH BAO] restapi.secret" >&2; }
 if [ "$CHK_FAIL" -ne 0 ]; then
     echo "LOI: kiem chung 4b that bai - KHONG dong goi image nay." >&2
     exit 1
