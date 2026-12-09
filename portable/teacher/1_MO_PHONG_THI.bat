@@ -97,7 +97,11 @@ set "QEMU_ACCEL=-accel tcg,thread=multi"
 set "QEMU_CPU=-cpu max"
 
 if exist "%ACCELFILE%" del /Q "%ACCELFILE%" >nul 2>&1
-"%QEMU_EXE%" -accel help >"%ACCELFILE%" 2>nul
+REM -display none la BAT BUOC: khong co no QEMU nap SDL3.dll, ma goi
+REM QEMU portable KHONG co SDL3.dll -> dialog "Failed loading SDL3
+REM library" chan ngang va file do tang toc bi rong (0 KB).
+REM -machine none: chi hoi tang toc, khong can khoi tao may ao.
+"%QEMU_EXE%" -machine none -display none -accel help >"%ACCELFILE%" 2>nul
 
 set "HAS_WHPX=0"
 if exist "%ACCELFILE%" (
