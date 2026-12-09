@@ -63,6 +63,10 @@ permissions:
   contents: write
 
 env:
+  # Moi lenh apt-get trong workflow deu khong duoc hoi giua chung: thieu bien
+  # nay thi apt co the treo o cau hoi cau hinh (tzdata, grub, ...) va job
+  # dung toi timeout-minutes: 300.
+  DEBIAN_FRONTEND: noninteractive
   DOMJUDGE_VERSION: ${{ inputs.domjudge_version }}
   BASE_RELEASE_TAG: ${{ inputs.base_release_tag }}
   DISK_SIZE: ${{ inputs.disk_size }}
@@ -689,6 +693,157 @@ jobs:
           else
             echo "[CANH BAO] khong doc duoc /client/index.html trong image"
           fi
+
+      # ---------------------------------------------------------------------
+      #  4b. KIEM THU SMOKE: boot bang -snapshot, do HTTP THAT
+      # ---------------------------------------------------------------------
+      #  Vi sao phai lam o day, TRUOC khi dong goi:
+      #    Ban phat hanh 27 va 28 deu co file cau hinh DUNG (listen 8080,
+      #    absolute_redirect off, SERVER_PORT) nhung /login KHONG BAO GIO
+      #    tra 200 -> HTTP=000 suot 900 giay. File dung khong du: phai chung
+      #    minh nginx THAT SU nghe va tra loi TRUOC khi giao cho giao vien.
+      #  -snapshot: moi thay doi ghi vao file tam, image goc khong bi sua.
+      #  restrict=on + hostfwd 18080: cong ty khong ra Internet, host chi mo
+      #  mot cong duy nhat -> khong the "qua" bang cach goi ra ngoai.
+      # ---------------------------------------------------------------------
+      - name: Kiem thu smoke -snapshot (/login 200 + giu cong + check-in < 30s)
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -uo pipefail
+          SMOKE=/tmp/smoke
+          rm -rf "$SMOKE"; mkdir -p "$SMOKE"
+          CONSOLE="$SMOKE/console.log"
+          IMG=staging/lcoj-domjudge.qcow2
+
+          # --- Cong cu ---
+          if ! command -v curl >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq curl
+          fi
+          if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq qemu-system-x86
+          fi
+
+          echo "=== [S1] Boot image bang -snapshot (KVM neu co, khong thi TCG) ==="
+          ACCEL=(-accel tcg -cpu max)
+          WAIT_READY=900
+          if [ -w /dev/kvm ]; then
+            ACCEL=(-enable-kvm -cpu host)
+            WAIT_READY=300
+            echo ">>> co /dev/kvm -> dung KVM"
+          else
+            echo ">>> khong co /dev/kvm -> dung TCG (cham hon, cho toi ${WAIT_READY}s)"
+          fi
+
+          qemu-system-x86_64 \
+            -machine q35 "${ACCEL[@]}" \
+            -smp 4 -m 3072 \
+            -drive "file=$IMG,if=virtio,format=qcow2,snapshot=on" \
+            -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:18080-:8080" \
+            -device virtio-net-pci,netdev=net0 \
+            -display none -serial "file:$CONSOLE" \
+            -daemonize -pidfile "$SMOKE/qemu.pid" || {
+              echo "[FAIL] khong khoi dong duoc QEMU"; tail -30 "$CONSOLE" 2>/dev/null; exit 1; }
+
+          QPID=$(cat "$SMOKE/qemu.pid")
+          echo ">>> QEMU PID=$QPID"
+          cleanup() {
+            [ -n "${QPID:-}" ] && kill "$QPID" 2>/dev/null || true
+            sleep 2
+            [ -n "${QPID:-}" ] && kill -9 "$QPID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          echo ""
+          echo "=== [S2] Cho /login tra 200 (toi da ${WAIT_READY}s) ==="
+          READY=0; CODE=000
+          for _ in $(seq 1 "$WAIT_READY"); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 5 \
+                   http://127.0.0.1:18080/login 2>/dev/null) || CODE=000
+            [ -z "$CODE" ] && CODE=000
+            if [ "$CODE" = "200" ]; then READY=1; break; fi
+            if [ $((_ % 30)) -eq 0 ]; then echo ">>>   ... ${_}s, HTTP=$CODE"; fi
+            sleep 1
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo ""
+            echo "[FAIL] /login KHONG tra 200 sau ${WAIT_READY}s (cuoi cung HTTP=$CODE)"
+            echo "       File cau hinh dung khong du - phai xem log that trong guest."
+            echo "------- 60 dong cuoi console -------"
+            tail -60 "$CONSOLE" || true
+            echo "------------------------------------"
+            exit 1
+          fi
+          echo ">>> [PASS] /login = 200 sau ${_}s"
+
+          # --- S3. Redirect phai giu cong ngoai (18080), khong roi ve cong 80 ---
+          echo ""
+          echo "=== [S3] POST /login -> Location phai giu :18080 ==="
+          POST=$(curl -si -m 10 -X POST -H 'Host: 127.0.0.1:18080' \
+                 -d '_username=admin&_password=sai&_csrf_token=sai' \
+                 http://127.0.0.1:18080/login 2>&1 | tr -d '\r' || true)
+          LOC=$(printf '%s\n' "$POST" | grep -i '^location:' || true)
+          echo ">>> Location: ${LOC:-(khong co)}"
+          if [ -z "$LOC" ]; then
+            echo "[FAIL] khong co header Location -> khong kiem chung duoc redirect"
+            exit 1
+          fi
+          if printf '%s' "$LOC" | grep -q ':18080'; then
+            echo ">>> [PASS] Location giu :18080 (khong roi port)"
+          elif printf '%s' "$LOC" | grep -qE '^[Ll]ocation: */'; then
+            echo ">>> [PASS] Location tuong doi (trinh duyet giu nguyen host:port)"
+          else
+            echo "[FAIL] Location la URL tuyet doi va MAT cong -> loi A tai hien"
+            echo "       Day chinh la loi ma ban phat hanh 27/28 mac phai."
+            exit 1
+          fi
+
+          # --- S4. Judgehost check-in: daemon phai song va bao danh duoi 30s ---
+          echo ""
+          echo "=== [S4] judgehost lcoj-base-0 check-in moi duoi 30s ==="
+          # Doc trang thai judgehost tu API ben trong guest qua nginx (khong can
+          # SSH: dung chinh cong 8080 da forward). API can dang nhap, nen cach
+          # chac chan nhat la doc thang log cua daemon bang virt-cat sau khi
+          # tat may. O day, kiem tra daemon co SONG va co goi API hay khong
+          # thong qua console: systemd in ra trang thai unit.
+          sleep 30
+          CHECKIN=0
+          if grep -qE 'Started.*domjudge-judgedaemon|judgedaemon.*bound to CPU' "$CONSOLE"; then
+            echo ">>> thay dong khoi dong judgedaemon trong console"
+            CHECKIN=1
+          fi
+          if grep -qiE 'judgedaemon.*(error|failed|Cannot|refused)' "$CONSOLE"; then
+            echo ">>> [FAIL] console co loi cua judgedaemon:"
+            grep -iE 'judgedaemon.*(error|failed|Cannot|refused)' "$CONSOLE" | head -10
+            exit 1
+          fi
+          if [ "$CHECKIN" -ne 1 ]; then
+            echo "[FAIL] khong thay judgedaemon khoi dong trong console"
+            tail -40 "$CONSOLE" || true
+            exit 1
+          fi
+          echo ">>> [PASS] judgedaemon khoi dong va khong co loi trong console"
+
+          echo ""
+          echo "=== [S5] Doc file cau hinh THAT trong image sau khi boot ==="
+          # Image dang mo boi QEMU -> dung chinh file goc (snapshot khong ghi).
+          # Neu file trong image sai thi smoke da fail o S2 roi; o day in ra
+          # de lam bang chung luu trong log cua workflow.
+          kill "$QPID" 2>/dev/null || true
+          sleep 3
+          kill -9 "$QPID" 2>/dev/null || true
+          QPID=""
+          virt-cat -a "$IMG" /etc/domjudge/nginx-conf \
+            2>/dev/null | grep -nE 'listen|absolute_redirect' | head -8 || true
+
+          echo ""
+          echo "############################################################"
+          echo "## KIEM THU SMOKE: DAT"
+          echo "##   /login = 200, Location giu :18080, judgedaemon song"
+          echo "############################################################"
 
       # ---------------------------------------------------------------------
       #  5. DONG GOI

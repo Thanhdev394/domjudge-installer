@@ -95,14 +95,15 @@ if not "%SEND_RC%"=="0" goto :khong_gui_duoc
 
 REM -------------------------------------------------- doi may ao tat han
 echo.
-echo  Dang doi may ao tat han (toi da 120 giay)...
+echo  Dang doi may ao tat han (toi da 60 giay)...
 set /A DEM=0
 
 :doi_tat
 set /A DEM+=1
 tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" 2>nul | find /I "qemu-system-x86_64.exe" >nul
 if errorlevel 1 goto :da_tat
-if %DEM% GEQ 40 goto :het_gio
+REM  3 giay x 20 vong = 60 giay (yeu cau: doi toi da 60s truoc taskkill).
+if %DEM% GEQ 20 goto :het_gio
 timeout /t 3 /nobreak >nul
 goto :doi_tat
 
@@ -127,9 +128,9 @@ exit /b 0
 
 :het_gio
 echo.
-echo  [CANH BAO] May ao van chay sau 120 giay.
+echo  [CANH BAO] May ao van chay sau 60 giay.
 echo.
-echo  Co the Linux dang cham (TCG) nen shutdown lau hon binh thuong.
+echo  Co the Linux dang cham nen shutdown lau hon binh thuong.
 echo  Hay doi them, hoac chon ep tat neu can gap.
 echo.
 choice /C YN /N /M "  Doi them 120 giay nua (N) hay Ep tat (Y)? "
