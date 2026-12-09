@@ -182,6 +182,12 @@ if "!PROBE_RC!"=="-1073741819" (
 )
 echo.
 echo   Cach xu ly (thu lan luot):
+echo     0. KIEM TRA NGAY: trong thu muc qemu\ co file SDL3.dll khong?
+echo        - Neu CO file SDL2.dll nhung KHONG co SDL3.dll: goi QEMU bi thieu
+echo          file. Loi nay da biet tu 4 du an khac (VICE, WinQEMU, EdgeTX).
+echo          Tai SDL3.dll 64-bit tai:
+echo            https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22
+echo          roi chep SDL3.dll vao thu muc qemu\ (canh qemu-system-x86_64.exe).
 echo     1. Windows Defender co the da CACH LY mot file .dll trong qemu\.
 echo        Mo Windows Security - Protection history - xem muc "Quarantined".
 echo        Neu thay file QEMU: chon Restore, roi them qemu\ vao Exclusions.

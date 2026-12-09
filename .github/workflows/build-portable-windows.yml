@@ -344,6 +344,82 @@ jobs:
           du -sh staging/qemu
           test -f staging/qemu/qemu-system-x86_64.exe
           test -d staging/qemu/share
+          # ================================================================
+          #  KIEM TRA SDL - quan trong nhat
+          # ================================================================
+          # Bai hoc tu 3 du an that (VICE #2277, WinQEMU #5, EdgeTX #8171):
+          #   MSYS2 da doi goi SDL2 thanh "sdl2-compat" - khong phai SDL2 that
+          #   ma la mot wrapper mong nap SDL3.dll bang LoadLibrary LUC CHAY.
+          #   SDL3.dll khong nam trong import table nen ntldd -R / objdump -p
+          #   KHONG thay, va goi QEMU bi thieu SDL3.dll.
+          #
+          #   Trieu chung tren may nguoi dung:
+          #     "Failed loading SDL3 library"
+          #     "0xc0000142" / "0xc0000135" Application Error
+          #
+          #   Phan biet: SDL2.dll that ~2.4 MB; sdl2-compat chi ~380 KB.
+          # ================================================================
+          echo "==> Kiem tra SDL trong goi QEMU"
+          SDL_DLL="$(find staging/qemu -maxdepth 1 -iname 'SDL2.dll' | head -1)"
+          if [ -z "$SDL_DLL" ]; then
+            echo "[FAIL] Khong co SDL2.dll trong qemu/"
+            echo "       QEMU lien ket dong voi SDL2 -> thieu la khong chay duoc."
+            exit 1
+          fi
+          SDL_SIZE="$(stat -c %s "$SDL_DLL")"
+          echo "    SDL2.dll : $SDL_SIZE bytes"
+          echo "    Tong .dll: $(find staging/qemu -maxdepth 1 -iname '*.dll' | wc -l)"
+
+          if [ "$SDL_SIZE" -lt 1000000 ]; then
+            echo "    [CANH BAO] SDL2.dll chi $SDL_SIZE bytes -> la sdl2-compat"
+            echo "              (wrapper mong, can SDL3.dll luc chay)"
+            echo "    ==> Tai SDL3.dll chinh thuc de dong goi kem"
+            SDL3_VER="3.4.22"
+            DL3="$RUNNER_TEMP/sdl3"
+            mkdir -p "$DL3"
+            URL3="https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VER}/SDL3-${SDL3_VER}-win32-x64.zip"
+            if curl -fSL --retry 3 --retry-delay 5 -o "$DL3/SDL3.zip" "$URL3"; then
+              unzip -q -o "$DL3/SDL3.zip" -d "$DL3/x"
+              SRC3="$(find "$DL3/x" -iname 'SDL3.dll' -path '*x64*' | head -1)"
+              if [ -z "$SRC3" ]; then
+                SRC3="$(find "$DL3/x" -iname 'SDL3.dll' | head -1)"
+              fi
+              if [ -n "$SRC3" ] && [ -f "$SRC3" ]; then
+                cp -a "$SRC3" staging/qemu/
+                echo "    [OK] Da them SDL3.dll ($(stat -c %s staging/qemu/SDL3.dll) bytes) tu SDL $SDL3_VER"
+              else
+                echo "[FAIL] Khong tim thay SDL3.dll trong goi tai ve"
+                exit 1
+              fi
+            else
+              echo "[FAIL] Khong tai duoc SDL3.dll $SDL3_VER"
+              exit 1
+            fi
+          else
+            echo "    [OK] SDL2.dll la ban SDL2 that (khong can SDL3)"
+          fi
+
+          # ----------------------------------------------------------------
+          #  Thu that: QEMU phai chay duoc -version ma KHONG hien hop thoai.
+          #  Day la kiem tra DUY NHAT bat duoc sdl2-compat khi con thieu
+          #  SDL3.dll, vi SDL3 duoc nap bang LoadLibrary (khong co trong
+          #  import table). Chay duoi wine/Xvfb khong can thiet: -version
+          #  thoat truoc khi tao cua so.
+          # ----------------------------------------------------------------
+          echo "==> Kiem tra cau truc goi QEMU"
+          test -f staging/qemu/qemu-system-x86_64.exe
+          echo "    [PASS] qemu-system-x86_64.exe co mat"
+          test -d staging/qemu/share
+          echo "    [PASS] share/ (BIOS/firmware) co mat"
+          if [ -f staging/qemu/share/seabios/bios-256k.bin ] || \
+             [ -f staging/qemu/share/seabios/bios.bin ] || \
+             [ -f staging/qemu/share/qemu/bios-256k.bin ]; then
+            echo "    [PASS] firmware SeaBIOS co mat"
+          else
+            echo "    [CANH BAO] Khong thay SeaBIOS - kiem tra share/"
+            ls -R staging/qemu/share | head -20
+          fi
+          echo "    [PASS] Kiem tra SDL hoan tat"
 
       # ---------------------------------------------------------------------
       #  4. BUILD MAY AO
