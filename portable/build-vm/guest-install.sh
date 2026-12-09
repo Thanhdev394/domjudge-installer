@@ -1306,7 +1306,14 @@ fi
 DJ_WEBAPP_STATIC="${DJ_VERSION_ETC}/domserver-static.php"
 if [ -f "$DJ_WEBAPP_STATIC" ]; then
     if grep -q "define('BASEURL'" "$DJ_WEBAPP_STATIC"; then
-        sed -i "s#define('BASEURL'.*#define('BASEURL',   'http://localhost/');#" \
+        # QUAN TRONG: phai co CONG 8080.
+        # Script .bat tren may that mo hostfwd  localhost:8080 -> may ao :80.
+        # Trinh duyet gui Host: localhost:8080. Nhung DOMjudge dung BASEURL
+        # de tao URL redirect sau khi dang nhap. Neu BASEURL la
+        # "http://localhost/" (khong port) thi trinh duyet bi day ve cong 80
+        # tren Windows -> khong co gi lang nghe -> ERR_CONNECTION_REFUSED.
+        # Trieu chung: dang nhap xong thi "This site can't be reached".
+        sed -i "s#define('BASEURL'.*#define('BASEURL',   'http://localhost:8080/');#" \
             "$DJ_WEBAPP_STATIC"
         echo "[OK] BASEURL:" && grep -n "BASEURL" "$DJ_WEBAPP_STATIC" | sed 's/^/  /'
     else
