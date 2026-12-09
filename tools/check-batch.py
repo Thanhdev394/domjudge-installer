@@ -83,13 +83,33 @@ def check(path: str) -> int:
             notices.append((idx, "nhan khong duoc goto/call", ":" + name))
 
     # 7. can bang ngoac don ngoai khoi ( ... ) theo dong
+    #    DONG THOI: goto/call BEN TRONG khoi ngoac la loi nghiem trong.
+    #
+    #    Khi CMD gap `goto` ben trong khoi `( ... )`, no phai thoat khoi toan
+    #    bo khoi da duoc phan tich truoc do. Trong nhieu truong hop (dac biet
+    #    khi khoi long nhieu cap) ngu canh `setlocal` bi mat va script ket
+    #    thuc BAT NGO -> khong bao gio toi `pause` -> cua so .bat dong ngay
+    #    sau khi mo ("cua so tat phup trong mili giay").
+    #
+    #    Da gap that: portable/teacher/1_MO_PHONG_THI.bat co
+    #        if exist (...) ( if defined (...) ( if not errorlevel 1 (
+    #            goto :mo_trinh_duyet
+    #        ) ) )
+    #    -> cua so tat phup. Cach dung: dat BIEN trong khoi, roi kiem tra
+    #    bien do SAU khi khoi dong.
     depth = 0
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
         if stripped.startswith("REM") or stripped.startswith("::"):
             continue
+        low = stripped.lower()
+        if depth > 0 and (re.match(r"^goto\s", low) or re.match(r"^call\s+:", low)):
+            problems.append((idx, "goto/call BEN TRONG khoi ngoac (script se thoat bat ngo)",
+                             f"{stripped[:50]} (dang trong {depth} cap ngoac)"))
         # bo qua chuoi trong "..." don gian
         no_str = re.sub(r'"[^"]*"', '""', stripped)
+        # bo ngoac da escape ^( va ^) - chung la ky tu literal, khong mo khoi
+        no_str = no_str.replace("^(", "").replace("^)", "")
         opens = no_str.count("(")
         closes = no_str.count(")")
         depth += opens - closes
