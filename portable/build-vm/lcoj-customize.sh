@@ -107,37 +107,34 @@ if [ -d "${PAYLOAD}/custom-ui/public" ]; then
         rm -rf "${WEBAPP_DIR}/templates/lcoj" 2>/dev/null || true
         chown -R www-data:www-data "${WEBAPP_DIR}/templates" 2>/dev/null || true
 
-        # ---- NHUNG THAT lcoj-theme.css vao style_jury.css ----
+        # ---- lcoj-theme.css: DOMjudge TU NAP, khong can lam gi ----
         #
-        # ⚠ TRUOC DAY: file duoc COPY vao /public/css/custom/lcoj-theme.css
-        #   nhung KHONG template nao nhung no -> FILE CHET, khong tac dung.
+        # ⚠ TOI DA SUA SAI O DAY (va da go ra). Truoc do toi cho rang file
+        #   css/custom/lcoj-theme.css bi copy nhung khong template nao nhung
+        #   -> "file chet". SU THAT KHONG PHAI VAY.
         #
-        # base.html.twig chi nhung style_jury.css (dong 17 cua
-        # jury/base.html.twig). Cach AN TOAN NHAT: them @import vao CUOI
-        # style_jury.css, khong phai override them template nao.
+        # webapp/templates/base.html.twig (template GOC cua DOMjudge) co san:
         #
-        # @import phai nam o DAU file CSS theo chuan, nhung trinh duyet hien
-        # dai van chap nhan neu nam cuoi. De chac chan, ta chen vao dau.
-        STYLE_JURY="${PUBLIC_DIR}/css/style_jury.css"
-        THEME_CSS="${PUBLIC_DIR}/css/custom/lcoj-theme.css"
-        if [ -f "$STYLE_JURY" ] && [ -f "$THEME_CSS" ]; then
-            # Chi chen mot lan (idempotent)
-            if ! grep -q 'lcoj-theme.css' "$STYLE_JURY" 2>/dev/null; then
-                { echo '@import url("custom/lcoj-theme.css");'; cat "$STYLE_JURY"; } \
-                    > "${STYLE_JURY}.new" && mv -f "${STYLE_JURY}.new" "$STYLE_JURY"
-                echo "  [OK] da nhung lcoj-theme.css vao style_jury.css"
-            else
-                echo "  [OK] style_jury.css da nhung lcoj-theme.css"
-            fi
-            # XAC MINH: file phai thuc su chua @import
-            if grep -q 'lcoj-theme.css' "$STYLE_JURY"; then
-                echo "  [OK] xac minh: @import co trong style_jury.css"
-            else
-                echo "LOI: khong chen duoc @import vao style_jury.css" >&2
-                exit 1
-            fi
+        #     {% for file in customAssetFiles('css') %}
+        #         <link rel="stylesheet" href="{{ asset('css/custom/' ~ file) }}">
+        #     {% endfor %}
+        #
+        # customAssetFiles() -> DjController::getAssetFiles("css/custom")
+        #   -> quet MOI file trong public/css/custom/ va tu sinh the <link>.
+        #
+        # => Chi can COPY file vao public/css/custom/ la xong. DOMjudge lo
+        #    phan nhung. Them @import nua se nap 2 LAN (ton bang thong, co
+        #    the lam CSS bi override sai thu tu).
+        #
+        # Xac minh: file co ton tai o dung cho khong (chong copy nham).
+        if [ -f "${PUBLIC_DIR}/css/custom/lcoj-theme.css" ]; then
+            echo "  [OK] css/custom/lcoj-theme.css co trong image (DOMjudge tu nap)"
         else
-            echo "  [CANH BAO] khong thay style_jury.css hoac lcoj-theme.css - bo qua theme" >&2
+            echo "  [CANH BAO] khong thay css/custom/lcoj-theme.css" >&2
+        fi
+        if [ -d "${PUBLIC_DIR}/js/custom" ]; then
+            n_js=$(find "${PUBLIC_DIR}/js/custom" -name '*.js' -type f 2>/dev/null | wc -l)
+            echo "  [OK] ${n_js} file .js trong js/custom (DOMjudge tu nap)"
         fi
 
         # ---- VIET HOA TEN COT BANG trong PHP controller ----
