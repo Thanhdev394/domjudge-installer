@@ -5,12 +5,26 @@ REM  Bat may ao DOMjudge (an hoan toan), doi web san sang roi mo trinh duyet.
 REM
 REM  Chi can NHAP DUP. Khong can cai QEMU, khong can quyen Administrator.
 REM
-REM  Tang toc:
-REM    - Neu Windows co "Windows Hypervisor Platform" (WHPX) -> dung WHPX (nhanh).
-REM    - Neu khong -> tu dong dung TCG (phan mem). Cham hon nhung van chay.
+REM  Cong: localhost:8080 -> may ao :80
+REM  Monitor: 127.0.0.1:4444 (de 2_TAT_PHONG_THI.bat gui ACPI shutdown)
 REM
-REM  Cong: localhost:8080  ->  may ao :80
-REM  Monitor: 127.0.0.1:4444  (de 2_TAT_PHONG_THI.bat gui ACPI shutdown)
+REM  ---------------------------------------------------------------------------
+REM  SUA LAN 2026-12: cua so hien ra roi TAT PHUP sau vai mili giay.
+REM
+REM  Nguyen nhan: `goto` nam TRONG khoi ngoac long nhieu cap, vi du
+REM      if exist "%PIDFILE%" (
+REM          if defined OLDPID (
+REM              if not errorlevel 1 (
+REM                  [lenh nhay toi nhan]     <- SAI (nam trong khoi ngoac)
+REM              )
+REM          )
+REM      )
+REM  Khi CMD gap `goto` ben trong khoi ngoac, no phai thoat khoi toan bo
+REM  khoi nhoang da duoc phan tich truoc do; ngu canh `setlocal` bi mat va
+REM  script ket thuc BAT NGO -> khong bao gio toi `pause` -> cua so dong ngay.
+REM
+REM  Da sua: MOI `goto` nam o cap ngoai cung. Bat ky khoi ngoac nao can
+REM  "thoat som" thi chi dat BIEN, roi kiem tra bien do SAU khi khoi dong.
 REM ============================================================================
 setlocal EnableExtensions EnableDelayedExpansion
 
@@ -20,10 +34,16 @@ set "QEMU_EXE=%QEMU_DIR%\qemu-system-x86_64.exe"
 set "IMAGE=%ROOT%lcoj-domjudge.qcow2"
 set "PIDFILE=%ROOT%.qemu.pid"
 set "LOGFILE=%ROOT%qemu-console.log"
+set "STARTLOG=%ROOT%lcoj-start.log"
 set "ACCELFILE=%ROOT%.qemu-accel.txt"
 set "PORT=8080"
 set "MONPORT=4444"
 set "RAM_MB=3072"
+set "EXITCODE=1"
+
+>"%STARTLOG%" echo LCOJ 1_MO_PHONG_THI - log chan doan
+>>"%STARTLOG%" echo Thoi gian : %DATE% %TIME%
+>>"%STARTLOG%" echo Thu muc   : %ROOT%
 
 echo.
 echo  ================================================================
@@ -31,65 +51,64 @@ echo   L C O J   -   M O   P H O N G   T H I
 echo  ================================================================
 echo.
 
-REM ---------------------------------------------------------------- kiem tra
-if not exist "%QEMU_EXE%" (
-    echo  [LOI] Khong tim thay qemu-system-x86_64.exe
-    echo        Duong dan mong doi: %QEMU_EXE%
-    echo        Hay giai nen lai goi LCOJ-Portable-Windows.zip day du.
-    echo.
-    pause
-    exit /b 1
-)
+REM ==========================================================================
+REM  1. KIEM TRA FILE BAT BUOC
+REM ==========================================================================
+set "THIEU="
+if not exist "%QEMU_EXE%" set "THIEU=%THIEU% qemu-system-x86_64.exe"
+if not exist "%IMAGE%"    set "THIEU=%THIEU% lcoj-domjudge.qcow2"
+if not exist "%QEMU_DIR%\share" set "THIEU=%THIEU% qemu\share"
 
-if not exist "%IMAGE%" (
-    echo  [LOI] Khong tim thay lcoj-domjudge.qcow2
-    echo        Duong dan mong doi: %IMAGE%
-    echo.
-    pause
-    exit /b 1
-)
+if not "%THIEU%"=="" goto :loi_thieu_file
 
-REM May ao dang chay chua?
+REM ==========================================================================
+REM  2. MAY AO DANG CHAY SAN?
+REM     Dat co trong khoi, kiem tra SAU khoi (khong nhay trong khoi).
+REM ==========================================================================
+set "OLD_RUNNING=0"
+set "OLDPID="
+
 if exist "%PIDFILE%" (
-    set "OLDPID="
     set /p OLDPID=<"%PIDFILE%"
     if defined OLDPID (
         tasklist /FI "PID eq !OLDPID!" 2>nul | find /I "!OLDPID!" >nul
-        if not errorlevel 1 (
-            echo  [CANH BAO] May ao dang chay san (PID !OLDPID!).
-            echo              Neu trinh duyet chua mo, doi them vai giay.
-            goto :mo_trinh_duyet
-        )
+        if not errorlevel 1 set "OLD_RUNNING=1"
     )
-    del /Q "%PIDFILE%" >nul 2>&1
 )
 
-REM Cong 8080 / 4444 dang bi chiem boi ung dung khac?
+if "%OLD_RUNNING%"=="1" goto :may_dang_chay
+
+if exist "%PIDFILE%" del /Q "%PIDFILE%" >nul 2>&1
+
+REM ==========================================================================
+REM  3. CONG 8080 BI CHIEM?
+REM ==========================================================================
+set "PORT_BUSY=0"
 netstat -ano | findstr /R /C:":%PORT% .*LISTENING" >nul
-if not errorlevel 1 (
-    echo  [LOI] Cong %PORT% dang bi mot ung dung khac chiem.
-    netstat -ano | findstr /R /C:":%PORT% .*LISTENING"
-    echo.
-    echo        Hay tat ung dung do (thuong la mot may ao khac) roi chay lai.
-    echo.
-    pause
-    exit /b 1
-)
+if not errorlevel 1 set "PORT_BUSY=1"
 
-REM ---------------------------------------------------- chon tang toc (accel)
+if "%PORT_BUSY%"=="1" goto :loi_cong_biem
+
+REM ==========================================================================
+REM  4. CHON TANG TOC
+REM ==========================================================================
 set "ACCEL=tcg"
 set "QEMU_ACCEL=-accel tcg,thread=multi"
 set "QEMU_CPU=-cpu max"
 
+if exist "%ACCELFILE%" del /Q "%ACCELFILE%" >nul 2>&1
 "%QEMU_EXE%" -accel help >"%ACCELFILE%" 2>nul
-findstr /I /C:"whpx" "%ACCELFILE%" >nul 2>&1
-if not errorlevel 1 (
+
+set "HAS_WHPX=0"
+if exist "%ACCELFILE%" (
+    findstr /I /C:"whpx" "%ACCELFILE%" >nul 2>&1
+    if not errorlevel 1 set "HAS_WHPX=1"
+)
+
+if "%HAS_WHPX%"=="1" (
     set "ACCEL=whpx"
     set "QEMU_ACCEL=-accel whpx"
     set "QEMU_CPU="
-)
-
-if "%ACCEL%"=="whpx" (
     echo  Tang toc: WHPX ^(Windows Hypervisor Platform^) - nhanh.
 ) else (
     echo  Tang toc: TCG ^(phan mem^) - cham hon WHPX nhung khong can cai them gi.
@@ -97,86 +116,101 @@ if "%ACCEL%"=="whpx" (
     echo         vien bat "Windows Hypervisor Platform" trong Windows Features.
 )
 
-REM ---------------------------------------------------------------- khoi dong
+>>"%STARTLOG%" echo ACCEL: %ACCEL%
+>>"%STARTLOG%" echo QEMU_ACCEL: %QEMU_ACCEL%
+>>"%STARTLOG%" echo QEMU_CPU: %QEMU_CPU%
+
+REM ==========================================================================
+REM  5. KHOI DONG
+REM ==========================================================================
 echo.
 echo  Dang bat may ao (an). Vui long doi 20-60 giay...
-echo  Log: %LOGFILE%
+echo  Log may ao: %LOGFILE%
 echo.
 
 if exist "%LOGFILE%" del /Q "%LOGFILE%" >nul 2>&1
 
 call :chay_qemu "%QEMU_ACCEL%" "%QEMU_CPU%"
-if not errorlevel 1 goto :lay_pid
+set "QEMU_RC=!errorlevel!"
 
-REM Neu WHPX khoi dong that bai, tu dong lui ve TCG
-if /I not "%ACCEL%"=="whpx" goto :that_bai
+if "!QEMU_RC!"=="0" goto :lay_pid
 
+if /I not "%ACCEL%"=="whpx" goto :tthat_bai
 echo.
-echo  [CANH BAO] WHPX khong khoi dong duoc, tu dong chuyen sang TCG...
+echo  [CANH BAO] WHPX khong khoi dong duoc. Thu lai voi TCG...
 set "ACCEL=tcg"
 set "QEMU_ACCEL=-accel tcg,thread=multi"
 set "QEMU_CPU=-cpu max"
 timeout /t 2 /nobreak >nul
 call :chay_qemu "%QEMU_ACCEL%" "%QEMU_CPU%"
-if not errorlevel 1 goto :lay_pid
+set "QEMU_RC=!errorlevel!"
 
-:that_bai
+if "!QEMU_RC!"=="0" goto :lay_pid
+
+:tthat_bai
 echo.
 echo  [LOI] Khong khoi dong duoc QEMU.
-echo        Xem file log: %LOGFILE%
 echo.
+if exist "%LOGFILE%" (
+    echo  ---- 20 dong cuoi cua qemu-console.log ----
+    powershell -NoLogo -NoProfile -Command "Get-Content -LiteralPath '%LOGFILE%' -Tail 20 -ErrorAction SilentlyContinue"
+    echo  -------------------------------------------
+    echo.
+)
 echo  Goi y:
-echo    - Kiem tra con du RAM trong (can khoang 3.5 GB).
-echo    - Tat cac ung dung nang (Chrome nhieu tab, Zalo, ...).
-echo    - Thu chay lai bang quyen Administrator (chuot phai - Run as admin).
-echo.
-pause
-exit /b 1
+echo    - Kiem tra con du RAM trong ^(can khoang 3.5 GB^).
+echo    - Tat cac ung dung nang ^(Chrome nhieu tab, Zalo, ...^).
+echo    - Thu chay lai bang quyen Administrator ^(chuot phai - Run as admin^).
+echo    - Xem file chan doan: %STARTLOG%
+goto :ket_thuc
 
+REM ==========================================================================
+REM  Chuong trinh con: khoi dong QEMU, kiem tra no con song.
+REM  %1 = -accel ...   %2 = -cpu ... (co the rong)
+REM ==========================================================================
 :chay_qemu
-REM %1 = -accel ...   %2 = -cpu ... (co the rong)
+REM `start ""` : doi so trong ngoac kep DAU TIEN la TITLE, nen phai co "".
+REM `/B`       : chay trong console hien tai, khong mo cua so moi.
 start "" /B "%QEMU_EXE%" ^
     -name "LCOJ-DOMjudge" ^
     -machine q35 ^
     %~1 %~2 ^
     -smp 4 ^
     -m %RAM_MB% ^
-    -drive file="%IMAGE%",if=virtio,format=qcow2,cache=writeback ^
+    -drive "file=%IMAGE%,if=virtio,format=qcow2,cache=writeback" ^
     -netdev user,id=net0,hostfwd=tcp::%PORT%-:80 ^
     -device virtio-net-pci,netdev=net0 ^
     -monitor tcp:127.0.0.1:%MONPORT%,server,nowait ^
     -display none ^
-    -serial file:"%LOGFILE%" ^
+    -serial "file:%LOGFILE%" ^
     -rtc base=localtime
 
 if errorlevel 1 exit /b 1
 
-REM Cho 5 giay roi kiem tra tien trinh con song khong (QEMU thoat ngay = loi)
-timeout /t 5 /nobreak >nul
+REM Cho 8 giay (TCG khoi dong cham hon KVM) roi kiem tra tien trinh con song.
+timeout /t 8 /nobreak >nul
 tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" 2>nul | find /I "qemu-system-x86_64.exe" >nul
 if errorlevel 1 exit /b 1
 exit /b 0
 
-REM ======================================================================
-REM  Cac nhan duoi day PHAI nam sau "exit /b 0" o tren, neu khong luong
-REM  chinh se chay tiep vao chuong trinh con (:chay_qemu) va hong.
-REM ======================================================================
+REM ==========================================================================
+REM  CAC NHAN DUOI DAY
+REM ==========================================================================
 
-REM ---------------------------------------------------------------- lay PID
 :lay_pid
 set "QPID="
 for /f "usebackq tokens=2 delims=," %%A in (`tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" /FO CSV /NH 2^>nul`) do (
     set "QPID=%%~A"
 )
+
 if defined QPID (
     >"%PIDFILE%" echo !QPID!
-    echo  May ao da khoi dong (PID !QPID!).
+    echo  May ao da khoi dong ^(PID !QPID!^).
 ) else (
     echo  [CANH BAO] Khong lay duoc PID, nhung 2_TAT_PHONG_THI.bat van tim
     echo             duoc may ao theo ten tien trinh.
 )
 
-REM ---------------------------------------------------------------- doi web
 :mo_trinh_duyet
 echo.
 echo  Dang doi DOMjudge san sang (toi da 210 giay)...
@@ -193,6 +227,7 @@ timeout /t 3 /nobreak >nul
 goto :doi_web
 
 :web_san_sang
+set "EXITCODE=0"
 echo.
 echo.
 echo  ================================================================
@@ -202,15 +237,13 @@ echo.
 echo   Trang quan tri : http://localhost:%PORT%/
 echo   Tai khoan      : admin / lcoj2026
 echo   IP may nay     : chay "ipconfig" de xem IPv4 (vi du 192.168.1.100)
-echo   Hoc sinh tai   : http://^<IP_MAY_THAY^>:8080/client/LCOJ-Client.zip
+echo   Hoc sinh tai   : http://^<IP_MAY_THAY^>:%PORT%/client/LCOJ-Client.zip
 echo.
 echo   Tat phong thi  : chay file 2_TAT_PHONG_THI.bat
 echo.
 start "" "http://localhost:%PORT%/"
 echo   ^(Da mo trinh duyet. Co the dong cua so nay, may ao van chay.^)
-echo.
-pause
-exit /b 0
+goto :ket_thuc
 
 :web_het_gio
 echo.
@@ -218,13 +251,54 @@ echo.
 echo  [CANH BAO] Chua truy cap duoc http://localhost:%PORT%/ sau 210 giay.
 echo.
 echo  Cac buoc kiem tra:
-echo    1. Xem file %LOGFILE% (loi boot cua may ao).
+echo    1. Xem file qemu-console.log ^(loi boot cua may ao^).
 echo    2. Chay 2_TAT_PHONG_THI.bat de tat han may ao roi thu lai.
 echo    3. Dam bao con khoang 3.5 GB RAM trong.
 echo    4. Lan dau chay co the cham hon vi Windows Defender quet file image.
 echo.
-pause
+if exist "%LOGFILE%" (
+    echo  ---- 20 dong cuoi cua qemu-console.log ----
+    powershell -NoLogo -NoProfile -Command "Get-Content -LiteralPath '%LOGFILE%' -Tail 20 -ErrorAction SilentlyContinue"
+    echo  -------------------------------------------
+    echo.
+)
 start "" "http://localhost:%PORT%/"
+goto :ket_thuc
+
+:loi_thieu_file
+echo  [LOI] Thieu file hoac thu muc:%THIEU%
+echo.
+echo        Thu muc hien tai: %ROOT%
+echo        Hay giai nen lai goi LCOJ-Portable-Windows.zip day du
+echo        vao cung mot thu muc, roi chay lai file nay.
+goto :ket_thuc
+
+:may_dang_chay
+echo  [CANH BAO] May ao dang chay san ^(PID %OLDPID%^).
+echo              Neu trinh duyet chua mo, doi them vai giay.
+echo.
+goto :mo_trinh_duyet
+
+:loi_cong_biem
+echo  [LOI] Cong %PORT% dang bi mot ung dung khac chiem:
+netstat -ano | findstr /R /C:":%PORT% .*LISTENING"
+echo.
+echo        Hay tat ung dung do ^(thuong la mot may ao khac^) roi chay lai.
+goto :ket_thuc
+
+REM ==========================================================================
+REM  DIEM THOAT DUY NHAT - LUON `pause` de cua so khong tat phup.
+REM ==========================================================================
+:ket_thuc
+echo.
+echo  ================================================================
+if "%EXITCODE%"=="0" (
+    echo   Hoan tat.
+) else (
+    echo   [LOI] Script dung voi ma %EXITCODE%.
+)
+echo  ================================================================
+echo   File chan doan: %STARTLOG%
 echo.
 pause
-exit /b 1
+exit /b %EXITCODE%
