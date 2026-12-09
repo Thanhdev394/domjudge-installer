@@ -230,6 +230,14 @@ REM ==========================================================================
 :chay_qemu
 REM `start ""` : doi so trong ngoac kep DAU TIEN la TITLE, nen phai co "".
 REM `/B`       : chay trong console hien tai, khong mo cua so moi.
+>>"%STARTLOG%" echo ---- LENH QEMU ----
+>>"%STARTLOG%" echo EXE  : %QEMU_EXE%
+REM Dem so DLL trong qemu\ - neu 0 thi goi bi thieu file
+set "DLL_COUNT=0"
+for %%F in ("%QEMU_DIR%\*.dll") do set /A DLL_COUNT+=1
+>>"%STARTLOG%" echo DLL trong qemu\: !DLL_COUNT!
+>>"%STARTLOG%" echo ARGS : %~1 %~2 -smp 4 -m %RAM_MB%
+>>"%STARTLOG%" echo ---- HET ----
 start "" /B "%QEMU_EXE%" ^
     -name "LCOJ-DOMjudge" ^
     -machine q35 ^
@@ -244,12 +252,28 @@ start "" /B "%QEMU_EXE%" ^
     -serial "file:%LOGFILE%" ^
     -rtc base=localtime
 
-if errorlevel 1 exit /b 1
+REM ---------------------------------------------------------------------
+REM  KHONG dung "if errorlevel 1": Windows tra ma loi la SO AM
+REM  (0xC0000142 = -1073741502), va "-1073741502 >= 1" la SAI nen lenh
+REM  nay khong bao gio kich hoat. Phai so sanh CHUOI voi "0".
+REM ---------------------------------------------------------------------
+set "START_RC=!errorlevel!"
+>>"%STARTLOG%" echo START_RC: !START_RC!
+if not "!START_RC!"=="0" (
+    >>"%STARTLOG%" echo [LOI] start khong khoi dong duoc QEMU
+    exit /b 1
+)
 
 REM Cho 8 giay (TCG khoi dong cham hon KVM) roi kiem tra tien trinh con song.
 timeout /t 8 /nobreak >nul
 tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" 2>nul | find /I "qemu-system-x86_64.exe" >nul
-if errorlevel 1 exit /b 1
+if errorlevel 1 (
+    REM tasklist|find: 1 = khong thay tien trinh
+    >>"%STARTLOG%" echo [LOI] sau 8 giay khong thay qemu-system-x86_64.exe
+    >>"%STARTLOG%" echo        QEMU da thoat ngay khi khoi dong.
+    exit /b 1
+)
+>>"%STARTLOG%" echo [OK] QEMU dang chay sau 8 giay.
 exit /b 0
 
 REM ==========================================================================
