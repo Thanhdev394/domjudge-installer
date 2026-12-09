@@ -149,6 +149,30 @@ sleep 5
 # -----------------------------------------------------------------------------
 # 3. LOI A - PORT :8080
 # -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# 4. DIAG: SSH vao guest
+# -----------------------------------------------------------------------------
+log "2b. Kiem tra SSH vao guest (phai lam TRUOC: muc 3-9 deu can guest())"
+SSH_OK=0
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+          -o ConnectTimeout=5 -o BatchMode=yes -p "$SSH_PORT")
+if [ -f "$KEY_FILE" ]; then
+    SSH_OPTS+=(-i "$KEY_FILE")
+fi
+
+if ssh "${SSH_OPTS[@]}" root@127.0.0.1 'echo SSH-OK' 2>/dev/null | grep -q SSH-OK; then
+    SSH_OK=1
+    note "[OK] SSH vao duoc guest bang root"
+else
+    note "[CANH BAO] Khong SSH duoc vao guest."
+    note "  -> Cac muc 5-9 (can doc file trong guest) se PHAI BO QUA."
+    note "  -> Nguyen nhan: image khong co key SSH cua ta, hoac sshd tat."
+    note "  -> Day chinh la gioi han da ghi trong bao cao: khong co shell"
+    note "     vao VM thi khong doc duoc cgroup/restapi/unit ben trong."
+    note "  -> gioi han cua sandbox, KHONG phai loi san pham."
+    note "  -> Buoc tiep: dung virt-cat (khong can boot) de doc file."
+fi
+
 guest() {
     # Chay 1 lenh trong guest. Tra ve output hoac thong bao KHONG LAY DUOC.
     local cmd="$1"
@@ -223,29 +247,6 @@ log "3. LOI A: redirect co giu cong :8080 khong"
 } > "$OUTDIR/A-port.log" 2>&1
 cat "$OUTDIR/A-port.log"
 
-# -----------------------------------------------------------------------------
-# 4. DIAG: SSH vao guest
-# -----------------------------------------------------------------------------
-log "4. Kiem tra SSH vao guest"
-SSH_OK=0
-SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-          -o ConnectTimeout=5 -o BatchMode=yes -p "$SSH_PORT")
-if [ -f "$KEY_FILE" ]; then
-    SSH_OPTS+=(-i "$KEY_FILE")
-fi
-
-if ssh "${SSH_OPTS[@]}" root@127.0.0.1 'echo SSH-OK' 2>/dev/null | grep -q SSH-OK; then
-    SSH_OK=1
-    note "[OK] SSH vao duoc guest bang root"
-else
-    note "[CANH BAO] Khong SSH duoc vao guest."
-    note "  -> Cac muc 5-9 (can doc file trong guest) se PHAI BO QUA."
-    note "  -> Nguyen nhan: image khong co key SSH cua ta, hoac sshd tat."
-    note "  -> Day chinh la gioi han da ghi trong bao cao: khong co shell"
-    note "     vao VM thi khong doc duoc cgroup/restapi/unit ben trong."
-    note "  -> gioi han cua sandbox, KHONG phai loi san pham."
-    note "  -> Buoc tiep: dung virt-cat (khong can boot) de doc file."
-fi
 
 
 # -----------------------------------------------------------------------------
