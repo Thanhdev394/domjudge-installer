@@ -94,7 +94,9 @@ REM  4. CHON TANG TOC
 REM ==========================================================================
 set "ACCEL=tcg"
 set "QEMU_ACCEL=-accel tcg,thread=multi"
-set "QEMU_CPU=-cpu max"
+REM -cpu max: cho QEMU dung toi da tap lenh (TCG khong co accel phan cung).
+REM svm=off: tat co AMD-V (may that Intel khong co -> QEMU canh bao 4 dong).
+set "QEMU_CPU=-cpu max,svm=off"
 
 if exist "%ACCELFILE%" del /Q "%ACCELFILE%" >nul 2>&1
 REM -display none la BAT BUOC: khong co no QEMU nap SDL3.dll, ma goi
@@ -130,7 +132,12 @@ if exist "%ACCELFILE%" (
 if "%HAS_WHPX%"=="1" (
     set "ACCEL=whpx"
     set "QEMU_ACCEL=-accel whpx"
-    set "QEMU_CPU="
+    REM -cpu host: may ao dung DUNG tap lenh cua CPU that.
+    REM Truoc day de QEMU tu chon CPU ao -> no quang cao co "svm"
+    REM (AMD Virtualization) du host khong bat, sinh ra 4 dong canh bao:
+    REM   warning: host doesn't support requested feature: ...ECX.svm [bit 2]
+    REM Cac dong do VO HAI nhung lam giao vien lo lang. -cpu host bo het.
+    set "QEMU_CPU=-cpu host"
     echo  Tang toc: WHPX ^(Windows Hypervisor Platform^) - nhanh.
 ) else (
     echo  Tang toc: TCG ^(phan mem^) - cham hon WHPX nhung khong can cai them gi.
@@ -205,7 +212,7 @@ echo.
 echo  [CANH BAO] WHPX khong khoi dong duoc. Thu lai voi TCG...
 set "ACCEL=tcg"
 set "QEMU_ACCEL=-accel tcg,thread=multi"
-set "QEMU_CPU=-cpu max"
+set "QEMU_CPU=-cpu max,svm=off"
 timeout /t 2 /nobreak >nul
 call :chay_qemu "%QEMU_ACCEL%" "%QEMU_CPU%"
 set "QEMU_RC=!errorlevel!"
@@ -235,7 +242,12 @@ REM  %1 = -accel ...   %2 = -cpu ... (co the rong)
 REM ==========================================================================
 :chay_qemu
 REM `start ""` : doi so trong ngoac kep DAU TIEN la TITLE, nen phai co "".
-REM `/B`       : chay trong console hien tai, khong mo cua so moi.
+REM
+REM KHONG dung `/B`. `/B` chay QEMU trong CHINH console nay, dung chung
+REM stdin. QEMU 11.x co monitor tren stdio nen no an het phim go vao;
+REM khi do `pause` o cuoi script khong bao gio tra ve, phai bam Ctrl+C va
+REM hien ra "Terminate batch job (Y/N)?". Bo `/B` thi QEMU co console rieng
+REM va `pause` hoat dong binh thuong.
 >>"%STARTLOG%" echo ---- LENH QEMU ----
 >>"%STARTLOG%" echo EXE  : %QEMU_EXE%
 REM Dem so DLL trong qemu\ - neu 0 thi goi bi thieu file
@@ -244,7 +256,7 @@ for %%F in ("%QEMU_DIR%\*.dll") do set /A DLL_COUNT+=1
 >>"%STARTLOG%" echo DLL trong qemu\: !DLL_COUNT!
 >>"%STARTLOG%" echo ARGS : %~1 %~2 -smp 4 -m %RAM_MB%
 >>"%STARTLOG%" echo ---- HET ----
-start "" /B "%QEMU_EXE%" ^
+start "" /MIN "%QEMU_EXE%" ^
     -name "LCOJ-DOMjudge" ^
     -machine q35 ^
     %~1 %~2 ^
