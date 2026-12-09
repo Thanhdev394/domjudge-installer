@@ -775,6 +775,9 @@ jobs:
             echo "------- 60 dong cuoi console -------"
             tail -60 "$CONSOLE" || true
             echo "------------------------------------"
+            # Giu console lai de buoc sau day len release (kenh doc duoc).
+            cp -f "$CONSOLE" "$SMOKE/console-full.log" 2>/dev/null || true
+            echo "READY=0 CODE=$CODE WAIT=${WAIT_READY}s" > "$SMOKE/smoke-summary.txt"
             exit 1
           fi
           echo ">>> [PASS] /login = 200 sau ${_}s"
@@ -844,6 +847,63 @@ jobs:
           echo "## KIEM THU SMOKE: DAT"
           echo "##   /login = 200, Location giu :18080, judgedaemon song"
           echo "############################################################"
+
+      # ---------------------------------------------------------------------
+      #  4c. DAY LOG SMOKE LEN RELEASE BODY KHI FAIL
+      # ---------------------------------------------------------------------
+      #  Log cua GitHub Actions KHONG doc duoc bang API trong moi truong lam
+      #  viec nay. Release body thi doc duoc. Nen khi smoke fail, day nguyen
+      #  console cua may ao len do de con chan doan duoc nguyen nhan that.
+      #  Chi chay khi that bai (if: failure()) va khong chan buoc tiep theo.
+      # ---------------------------------------------------------------------
+      - name: Day log smoke len release body (chi khi that bai)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          set -uo pipefail
+          TAG="${TAG_INPUT:-lcoj-portable-${GITHUB_RUN_NUMBER}}"
+          SMOKE=/tmp/smoke
+          BODY=/tmp/smoke-body.md
+
+          {
+            echo "# SMOKE TEST THAT BAI - run ${GITHUB_RUN_NUMBER}"
+            echo ""
+            echo "Log cua ``Kiem thu smoke -snapshot``. Day la kenh duy nhat"
+            echo "doc duoc log CI trong moi truong nay."
+            echo ""
+            if [ -f "$SMOKE/smoke-summary.txt" ]; then
+              echo "## Tong ket"
+              echo '```'
+              cat "$SMOKE/smoke-summary.txt"
+              echo '```'
+              echo ""
+            fi
+            echo "## 80 dong cuoi console cua may ao"
+            echo '```'
+            if [ -f "$SMOKE/console-full.log" ]; then
+              tail -80 "$SMOKE/console-full.log" | tr -d '\r'
+            elif [ -f "$SMOKE/console.log" ]; then
+              tail -80 "$SMOKE/console.log" | tr -d '\r'
+            else
+              echo "(khong co console log - QEMU co the chua kip khoi dong)"
+              ls -la "$SMOKE" 2>/dev/null || echo "(khong co thu muc /tmp/smoke)"
+            fi
+            echo '```'
+          } > "$BODY"
+
+          echo "=== noi dung se day len release ==="
+          head -30 "$BODY"
+
+          # Release co the chua ton tai (buoc Tao GitHub Release bi bo qua vi
+          # smoke fail). Thu edit truoc, neu khong co thi tao moi.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$BODY" && echo "[OK] da cap nhat release $TAG"
+          else
+            gh release create "$TAG" --notes-file "$BODY" --draft \
+              && echo "[OK] da tao draft release $TAG voi log"
+          fi || echo "[CANH BAO] khong day duoc log len release (khong chan build)"
 
       # ---------------------------------------------------------------------
       #  5. DONG GOI
