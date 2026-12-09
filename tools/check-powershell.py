@@ -170,16 +170,38 @@ def check_undeclared_vars(ps_path: str) -> int:
     if pm:
         script_params = set(re.findall(r"\$(\w+)", pm.group(1)))
 
+    # Bien khai bao o CAP SCRIPT (ngoai moi function) -> moi function deu
+    # doc duoc qua scope chain. Vi du 2_THOAT_PHONG_THI.ps1:
+    #     $logFile = Join-Path $env:TEMP 'lcoj_anticheat.log'   # cap script
+    #     function Write-LogLine { ... -LiteralPath $logFile ... }   # hop le
+    funcs = _split_functions(src)
+    script_level = src
+    for body, _ in funcs.values():
+        script_level = script_level.replace(body, '')
+    script_vars = {v.lower() for v in re.findall(
+        r"(?m)^\s*\$(\w+)\s*=", script_level)}
+    script_vars |= {v.lower() for v in re.findall(
+        r"(?m)^\s*\$(\w+)\s*\+=", script_level)}
+
     problems = []
-    for fname, (body, line0) in _split_functions(src).items():
+    for fname, (body, line0) in funcs.items():
         # bo comment
         b = re.sub(r"(?m)^\s*#.*$", "", body)
         b = re.sub(r"<#.*?#>", "", b, flags=re.S)
 
         declared = set(script_params)
-        own = re.search(r"param\s*\((.*?)\)", b, re.S | re.I)
-        if own:
-            declared |= set(re.findall(r"\$(\w+)", own.group(1)))
+        # param() co the trai nhieu dong va co block comment <# #> ben trong.
+        # Tim tu "param(" roi can bang ngoac de lay dung than.
+        for pm2 in re.finditer(r"\bparam\s*\(", b, re.I):
+            k = pm2.end()
+            d2 = 1
+            while k < len(b) and d2 > 0:
+                if b[k] == "(":
+                    d2 += 1
+                elif b[k] == ")":
+                    d2 -= 1
+                k += 1
+            declared |= {v.lower() for v in re.findall(r"\$(\w+)", b[pm2.end():k])}
 
         assigned = set(re.findall(r"\$(\w+)\s*(?:=(?!=)|\+=|-=|\*=|/=|%=)", b))
         assigned |= set(re.findall(r"\[ref\]\s*\$(\w+)", b))
@@ -195,7 +217,7 @@ def check_undeclared_vars(ps_path: str) -> int:
         declared = {v.lower() for v in declared}
         scoped = {v.lower() for v in scoped}
         # loai bo nhung bien da co scope prefix
-        missing = read - assigned - declared - PS_AUTO - scoped
+        missing = read - assigned - declared - PS_AUTO - scoped - script_vars
 
         if missing:
             rel = line0
