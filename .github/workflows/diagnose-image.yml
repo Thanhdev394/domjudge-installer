@@ -107,8 +107,16 @@ jobs:
 
           if [ -z "$TARGET" ]; then
             echo "Khong co asset .qcow2 roi le - thu tai zip va giai nen"
+            # ⚠ PHAI khop CHINH XAC "LCOJ-Portable-Windows.zip".
+            # Loi cu: test("zip$") khop ca "LCOJ-Client.zip" (34KB, khong co
+            # image) va head -1 lay no truoc -> giai nen khong ra .qcow2.
             ZIP=$(gh release view "$RELEASE_TAG" --json assets \
-              -q '.assets[] | select(.name | test("zip$")) | .name' | head -1)
+              -q '.assets[] | select(.name | test("Portable.*\\.zip$")) | .name' | head -1)
+            if [ -z "$ZIP" ]; then
+              # Du phong: zip lon nhat (image ~1.1GB luon la file to nhat)
+              ZIP=$(gh release view "$RELEASE_TAG" --json assets \
+                -q '.assets | sort_by(-.size) | .[0].name')
+            fi
             echo "Zip: $ZIP"
             gh release download "$RELEASE_TAG" -p "$ZIP" --clobber
             unzip -o -q "$ZIP" '*.qcow2' -d . 2>/dev/null || unzip -o -q "$ZIP" -d .
