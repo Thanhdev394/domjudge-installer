@@ -103,8 +103,55 @@ if [ -d "${PAYLOAD}/custom-ui/public" ]; then
             echo "  [TPL] khong co file .twig nao de ghi de"
         fi
         # Xoa template cu o vi tri sai (neu ban truoc de lai)
+        # (ban <=24 copy vao templates/lcoj/ -> Twig khong bao gio dung)
         rm -rf "${WEBAPP_DIR}/templates/lcoj" 2>/dev/null || true
         chown -R www-data:www-data "${WEBAPP_DIR}/templates" 2>/dev/null || true
+
+        # ---- XAC MINH THAT: template phai nam dung cho Twig tim thay ----
+        #
+        # BAI HOC BAN 24: ban 24 copy menu.html.twig vao
+        #     custom-ui/templates/menu.html.twig          <- THIEU thu muc jury/
+        # roi script copy sang templates/menu.html.twig. Twig chi tim
+        # 'jury/menu.html.twig', nen file do KHONG BAO GIO duoc dung va giao
+        # dien van tieng Anh - trong khi build VAN XANH.
+        #
+        # Nay: doi chieu tung file .twig trong payload voi ban dich trong image,
+        # va FAIL NGAY neu thieu. Khong the xanh gia duoc nua.
+        N_FAIL=0
+        while IFS= read -r -d '' f; do
+            rel="${f#"${PAYLOAD}/custom-ui/templates/"}"
+            dst="${WEBAPP_DIR}/templates/${rel}"
+            if [ ! -f "$dst" ]; then
+                echo "  [LOI] thieu template dich: ${rel}" >&2
+                N_FAIL=$((N_FAIL + 1))
+                continue
+            fi
+            # So sanh noi dung that (khong chi su ton tai)
+            if ! cmp -s "$f" "$dst"; then
+                echo "  [LOI] noi dung template KHAC: ${rel}" >&2
+                N_FAIL=$((N_FAIL + 1))
+                continue
+            fi
+            # File goc cua DOMjudge phai ton tai -> chung to ta ghi de dung cho
+            if [ ! -f "${WEBAPP_DIR}/templates/${rel}" ]; then
+                echo "  [LOI] khong ton tai ban goc ${rel} trong image" >&2
+                N_FAIL=$((N_FAIL + 1))
+            fi
+        done < <(find "${PAYLOAD}/custom-ui/templates" -type f -name '*.twig' -print0 2>/dev/null)
+
+        if [ "$N_FAIL" -ne 0 ]; then
+            echo "LOI: ${N_FAIL} template Viet hoa khong duoc cai dat dung." >&2
+            echo "     Giao dien se van la tieng Anh. Kiem tra cay thu muc trong" >&2
+            echo "     custom-ui/templates/ (phai co thu muc con, vi du jury/)." >&2
+            exit 1
+        fi
+        echo "  [OK] da xac minh ${N_TPL} template Viet hoa (noi dung khop tung byte)"
+
+        # Xoa cache Twig de Symfony khong dung ban bien dich cu.
+        # Duong dan cache cua Symfony trong image: /var/cache/domjudge/prod
+        find /var/cache/domjudge -name '*.php' -newermt '1970-01-01' \
+             -path '*twig*' -delete 2>/dev/null || true
+        rm -rf /var/cache/domjudge/*/twig 2>/dev/null || true
     fi
 
     if [ -d "${PAYLOAD}/custom-ui/public/images" ]; then
@@ -283,6 +330,34 @@ echo "Da dat mat khau ${ADMIN_USER} / ${ADMIN_PASS}"
 # Ghi mat khau ro rang de giao vien doc duoc tren may that
 echo "${ADMIN_PASS}" > "${DJ_VERSION_ETC}/lcoj-admin-password.txt"
 chmod 600 "${DJ_VERSION_ETC}/lcoj-admin-password.txt"
+
+# -----------------------------------------------------------------------------
+# LCOJ-4b. Xoa judgehost MAU "example-judgehost1" khoi DB
+#
+# dj_setup_database nap sql/example_data.sql, trong do co ban ghi
+#     judgehost: hostname='example-judgehost1', enabled='no'
+# Ban ghi nay KHONG PHAI judgehost that va se lam giao vien hieu nham
+# la "he thong chi co dummy judge".
+#
+# Judgehost THAT do chinh judgedaemon tao ra khi khoi dong
+# (judge/judgedaemon.main.php -> request('judgehosts','POST','hostname=...')).
+# Vi vay xoa ban mau di la an toan: khi judgedaemon chay, no tu dang ky lai.
+#
+# MariaDB dang chay o day (mariadbd o tren) nen dung truc tiep duoc.
+# Boc if: duoi `set -e`, mot lenh mysql loi se lam chet script.
+echo "Xoa judgehost mau example-judgehost1..."
+mysql --socket=/run/mysqld/mysqld.sock -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" \
+    -e "DELETE FROM judgehost WHERE hostname = 'example-judgehost1';" 2>/dev/null \
+    || echo "  [CANH BAO] khong xoa duoc example-judgehost1 (khong nghiem trong)"
+
+EXAMPLE_LEFT=$(mysql --socket=/run/mysqld/mysqld.sock -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" \
+    -N -B -e "SELECT COUNT(*) FROM judgehost WHERE hostname LIKE 'example-judgehost%';" 2>/dev/null \
+    || echo "?")
+if [ "$EXAMPLE_LEFT" = "0" ]; then
+    echo "  [OK] da xoa judgehost mau (con 0 ban ghi example-judgehost*)"
+else
+    echo "  [CANH BAO] con ${EXAMPLE_LEFT} ban ghi example-judgehost* trong DB"
+fi
 
 cleanup_mariadb
 MARIADB_PID=""
