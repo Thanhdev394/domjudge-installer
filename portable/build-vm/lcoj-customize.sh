@@ -33,6 +33,14 @@ WEBAPP_DIR="/usr/share/domjudge/webapp"
 PUBLIC_DIR="${WEBAPP_DIR}/public"
 CLIENT_DIR="${PUBLIC_DIR}/client"
 PAYLOAD="/root/lcoj"
+# --- LCOJ: nginx / systemd / timezone ---------------------------------------
+# Cac duong dan nay doc tu IMAGE THAT (base-domjudge), khong doan.
+NGINX_CONF=''
+for c in /etc/domjudge/nginx-conf /etc/nginx/sites-available/domjudge \
+         /etc/nginx/sites-enabled/domjudge; do
+    if [ -f "$c" ]; then NGINX_CONF="$c"; break; fi
+done
+LCOJ_WEB_PORT=8080
 
 step() {
     echo ""
@@ -442,6 +450,195 @@ chown -R domjudge:www-data /var/cache/domjudge 2>/dev/null || true
 chmod 0770 /var/cache/domjudge 2>/dev/null || true
 
 # -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# LCOJ-4b. SUA 3 LOI GOC TRONG IMAGE
+# -----------------------------------------------------------------------------
+# Vi sao can khoi nay:
+#   portable/build-vm/guest-install.sh (build tu dau) da co 6.3c/8.4c/8.5b,
+#   NHUNG workflow build-portable-windows.yml KHONG chay guest-install.sh -
+#   no tai base-domjudge-v1 da cai san roi chay CHINH script nay (chroot).
+#   => moi thu trong guest-install.sh KHONG BAO GIO toi duoc zip portable.
+#   Bang chung that (release lcoj-portable-27, run 48324449169):
+#     LISTEN 0 511 0.0.0.0:80 users:(("nginx",pid=366,...))
+#     24:	listen 80;   25:	listen [::]:80;
+#     fastcgi_param SERVER_NAME $lcoj_server_name;   (khong co SERVER_PORT)
+#   => QEMU forward 8080->8080 khong toi duoc gi => HTTP=000.
+# -----------------------------------------------------------------------------
+step "LCOJ-4b. Sua 3 loi goc (nginx 8080 / judgehost / mui gio)"
+
+# ---- 4b.1 nginx nghe 8080 + absolute_redirect off --------------------------
+echo "--- 4b.1 nginx: listen 80 -> ${LCOJ_WEB_PORT} ---"
+if [ -z "$NGINX_CONF" ]; then
+    echo "LOI: khong tim thay file cau hinh nginx cua domjudge trong image." >&2
+    echo "     Da thu: /etc/domjudge/nginx-conf, /etc/nginx/sites-available/domjudge" >&2
+    exit 1
+fi
+echo "     file: $NGINX_CONF"
+
+if grep -qE '^[[:space:]]*listen[[:space:]]+80;' "$NGINX_CONF"; then
+    sed -i -E "s|^([[:space:]]*)listen[[:space:]]+80;|\\1listen ${LCOJ_WEB_PORT};|" "$NGINX_CONF"
+    echo "  [OK] listen 80 -> listen ${LCOJ_WEB_PORT}"
+elif grep -qE "^[[:space:]]*listen[[:space:]]+${LCOJ_WEB_PORT};" "$NGINX_CONF"; then
+    echo "  [OK] da o cong ${LCOJ_WEB_PORT} tu truoc"
+else
+    echo "LOI: khong thay dong 'listen 80;' lan 'listen ${LCOJ_WEB_PORT};'" >&2
+    grep -nE '^[[:space:]]*listen' "$NGINX_CONF" >&2 || true
+    exit 1
+fi
+
+if grep -qE '^[[:space:]]*listen[[:space:]]+\[::\]:80;' "$NGINX_CONF"; then
+    sed -i -E "s|^([[:space:]]*)listen[[:space:]]+\\[::\\]:80;|\\1listen [::]:${LCOJ_WEB_PORT};|" "$NGINX_CONF"
+    echo "  [OK] listen [::]:80 -> [::]:${LCOJ_WEB_PORT}"
+fi
+
+# absolute_redirect off: nginx tra Location TUONG DOI -> trinh duyet giu
+# nguyen host:port hien tai -> khong bao gio mat cong.
+if ! grep -q 'absolute_redirect off;' "$NGINX_CONF"; then
+    sed -i '0,/^[[:space:]]*server[[:space:]]*{/s||&\n\tabsolute_redirect off;|' "$NGINX_CONF"
+fi
+if grep -q 'absolute_redirect off;' "$NGINX_CONF"; then
+    echo "  [OK] absolute_redirect off"
+else
+    echo "  [CANH BAO] khong chen duoc absolute_redirect off" >&2
+fi
+
+LISTEN_LINE=$(grep -nE '^[[:space:]]*listen' "$NGINX_CONF" | head -3 | tr '\n' ' ')
+echo "     listen hien tai: ${LISTEN_LINE}"
+if ! grep -qE "^[[:space:]]*listen[[:space:]]+${LCOJ_WEB_PORT};" "$NGINX_CONF"; then
+    echo "LOI: nginx KHONG nghe ${LCOJ_WEB_PORT} - QEMU forward se that bai." >&2
+    exit 1
+fi
+
+# ---- 4b.2 SERVER_PORT + HTTP_HOST: ghi de CA BA bien CGI ------------------
+# Symfonys RouteGenerator dung SERVER_PORT (khong phai SERVER_NAME) de dung
+# URL tuyet doi. Debian fastcgi_params dat SERVER_PORT = $server_port, tro ve
+# 80 -> Location mat :8080. Phai ghi de tuong minh.
+echo "--- 4b.2 fastcgi: SERVER_NAME/SERVER_PORT/HTTP_HOST ---"
+NGINX_INNER=''
+for c in /etc/domjudge/nginx-conf-inner /etc/nginx/snippets/domjudge-inner; do
+    if [ -f "$c" ]; then NGINX_INNER="$c"; break; fi
+done
+if [ -z "$NGINX_INNER" ]; then
+    echo "  [CANH BAO] khong thay nginx-conf-inner; bo qua 4b.2"
+else
+    if ! grep -q 'set \$lcoj_server_name \$http_host;' "$NGINX_INNER"; then
+        sed -i "s|^set \$prefix '';|set \$prefix '';\nset \$lcoj_server_name \$http_host;\nif (\$lcoj_server_name = '') { set \$lcoj_server_name \$host; }|" "$NGINX_INNER"
+    fi
+    if ! grep -q 'set \$lcoj_server_port \$server_port;' "$NGINX_INNER"; then
+        sed -i "s|^set \$lcoj_server_name \$http_host;|set \$lcoj_server_name \$http_host;\nset \$lcoj_server_port \$server_port;\nif (\$http_host ~\*:([0-9]+)\$) { set \$lcoj_server_port \$1; }|" "$NGINX_INNER"
+    fi
+    # SERVER_NAME: $host -> bien giu ca port
+    sed -i 's|fastcgi_param SERVER_NAME \$host;|fastcgi_param SERVER_NAME $lcoj_server_name;|g' "$NGINX_INNER"
+    # SERVER_PORT + HTTP_HOST: chen ngay sau SERVER_NAME (moi khoi fastcgi)
+    if ! grep -q 'fastcgi_param SERVER_PORT \$lcoj_server_port;' "$NGINX_INNER"; then
+        sed -i "s|^\([[:space:]]*\)fastcgi_param SERVER_NAME \$lcoj_server_name;|\1fastcgi_param SERVER_NAME \$lcoj_server_name;\n\1fastcgi_param HTTP_HOST \$lcoj_server_name;\n\1fastcgi_param SERVER_PORT \$lcoj_server_port;|" "$NGINX_INNER"
+    fi
+    SN=$(grep -c 'fastcgi_param SERVER_NAME \$lcoj_server_name;' "$NGINX_INNER" || true)
+    SP=$(grep -c 'fastcgi_param SERVER_PORT \$lcoj_server_port;' "$NGINX_INNER" || true)
+    HH=$(grep -c 'fastcgi_param HTTP_HOST \$lcoj_server_name;' "$NGINX_INNER" || true)
+    echo "     SERVER_NAME=$SN  SERVER_PORT=$SP  HTTP_HOST=$HH"
+    if [ "$SP" -eq 0 ] || [ "$HH" -eq 0 ] || [ "$SN" -eq 0 ]; then
+        echo "LOI: chua ghi de du 3 bien CGI trong $NGINX_INNER" >&2
+        grep -nE 'fastcgi_param (SERVER_NAME|SERVER_PORT|HTTP_HOST)' "$NGINX_INNER" >&2 || true
+        exit 1
+    fi
+    echo "  [OK] da ghi de 3 bien CGI o $SN khoi"
+fi
+
+# ---- 4b.3 Bo site default + bat site domjudge -----------------------------
+echo "--- 4b.3 bat site nginx ---"
+rm -f /etc/nginx/sites-enabled/default
+ln -sfn "$NGINX_CONF" /etc/nginx/sites-enabled/domjudge 2>/dev/null || true
+
+# ---- 4b.4 restapi.secret tro 127.0.0.1:8080 ------------------------------
+echo "--- 4b.4 restapi.secret ---"
+RA_SECRET="${DJ_VERSION_ETC}/restapi.secret"
+if [ -f "$RA_SECRET" ]; then
+    OLDPORT=$(grep -oE 'http://[^ :]+:[0-9]+' "$RA_SECRET" | head -1 || true)
+    if grep -qE 'http://[^ :]+:80/' "$RA_SECRET"; then
+        sed -i -E "s|http://([^ :/]+):80/|http://\\1:${LCOJ_WEB_PORT}/|g" "$RA_SECRET"
+    fi
+    if grep -q '127.0.0.1' "$RA_SECRET" && ! grep -qE ":${LCOJ_WEB_PORT}/" "$RA_SECRET"; then
+        sed -i -E "s|http://127.0.0.1/|http://127.0.0.1:${LCOJ_WEB_PORT}/|g" "$RA_SECRET"
+    fi
+    chmod 640 "$RA_SECRET" 2>/dev/null || true
+    chown root:www-data "$RA_SECRET" 2>/dev/null || true
+    echo "     truoc: ${OLDPORT}"
+    echo "     sau  : $(grep -oE 'http://[^ ]+' "$RA_SECRET" | head -1)"
+else
+    echo "  [CANH BAO] khong thay $RA_SECRET"
+fi
+
+# ---- 4b.5 DROP-IN systemd: thu tu boot + tu khoi phuc ---------------------
+# Da chung minh bang qemu-console.log cua base-domjudge-v1:
+#   Finished create-cgroups -> Started domjudge-judgedaemon -> Started php8.2-fpm
+#   -> nginx -> mariadb
+# tuc la daemon chay TRUOC khi API san sang -> chet. Drop-in sua THU TU, va
+# Restart=always de tu song lai. KHONG tao unit moi (tranh 2 daemon tren slot 0).
+echo "--- 4b.5 drop-in cho domjudge-judgedaemon@.service ---"
+JD_DROPIN_DIR='/etc/systemd/system/domjudge-judgedaemon@.service.d'
+mkdir -p "$JD_DROPIN_DIR"
+
+# Tim unit php-fpm THUC TE trong image (khong gia dinh 8.2).
+PHPFPM_UNIT=''
+for u in /lib/systemd/system/php*-fpm.service /usr/lib/systemd/system/php*-fpm.service; do
+    if [ -f "$u" ]; then PHPFPM_UNIT=$(basename "$u"); break; fi
+done
+if [ -z "$PHPFPM_UNIT" ]; then
+    PHPFPM_UNIT='php8.2-fpm.service'
+    echo "  [CANH BAO] khong thay unit php-fpm; dung mac dinh $PHPFPM_UNIT" >&2
+fi
+echo "     php-fpm unit: $PHPFPM_UNIT"
+
+cat > "${JD_DROPIN_DIR}/override.conf" <<DROPIN_EOF
+[Unit]
+# Cho API san sang TRUOC khi daemon goi. Thieu dong nay = daemon chet ngay
+# sau boot (bang chung: qemu-console.log cua base-domjudge-v1).
+After=network-online.target mariadb.service nginx.service ${PHPFPM_UNIT}
+Wants=network-online.target mariadb.service nginx.service ${PHPFPM_UNIT}
+StartLimitIntervalSec=0
+
+[Service]
+# After= chi dam bao THU TU start, khong dam bao nginx DA phuc vu duoc.
+# Doi cho /login tra 200 roi moi chay daemon.
+ExecStartPre=/bin/sh -c 'for i in \$(seq 1 120); do curl -fsS -o /dev/null http://127.0.0.1:${LCOJ_WEB_PORT}/login && exit 0; sleep 1; done; exit 1'
+Restart=always
+RestartSec=5
+DROPIN_EOF
+
+if [ ! -s "${JD_DROPIN_DIR}/override.conf" ]; then
+    echo "LOI: khong ghi duoc ${JD_DROPIN_DIR}/override.conf" >&2
+    exit 1
+fi
+# Lam trang thai hien tai cua daemon trong image: daemon se duoc bat lai o
+# lan boot toi nho enable san cua base image.
+echo "  [OK] da ghi ${JD_DROPIN_DIR}/override.conf"
+sed 's/^/     /' "${JD_DROPIN_DIR}/override.conf"
+
+# ---- 4b.6 Mui gio: Asia/Ho_Chi_Minh --------------------------------------
+# Trong chroot khong co systemd -> ghi truc tiep /etc/timezone + localtime.
+echo "--- 4b.6 mui gio Asia/Ho_Chi_Minh ---"
+echo 'Asia/Ho_Chi_Minh' > /etc/timezone
+ln -sfn /usr/share/zoneinfo/Asia/Ho_Chi_Minh /etc/localtime
+echo "     /etc/timezone  : $(cat /etc/timezone)"
+echo "     /etc/localtime : $(readlink -f /etc/localtime)"
+
+# ---- 4b.7 Kiem chung bang chinh file that ---------------------------------
+echo "--- 4b.7 kiem chung ---"
+CHK_FAIL=0
+grep -qE "^[[:space:]]*listen[[:space:]]+${LCOJ_WEB_PORT};" "$NGINX_CONF" \
+    && echo "  [OK] nginx $NGINX_CONF nghe ${LCOJ_WEB_PORT}" || { echo "  [FAIL] nginx cong" >&2; CHK_FAIL=1; }
+grep -q 'absolute_redirect off;' "$NGINX_CONF" \
+    && echo "  [OK] absolute_redirect off" || { echo "  [FAIL] absolute_redirect" >&2; CHK_FAIL=1; }
+[ -s "${JD_DROPIN_DIR}/override.conf" ] \
+    && echo "  [OK] drop-in co noi dung" || { echo "  [FAIL] drop-in rong" >&2; CHK_FAIL=1; }
+[ "$(cat /etc/timezone)" = 'Asia/Ho_Chi_Minh' ] \
+    && echo "  [OK] timezone Asia/Ho_Chi_Minh" || { echo "  [FAIL] timezone" >&2; CHK_FAIL=1; }
+if [ "$CHK_FAIL" -ne 0 ]; then
+    echo "LOI: kiem chung 4b that bai - KHONG dong goi image nay." >&2
+    exit 1
+fi
+
 step "LCOJ-5. Don dep"
 
 apt-get -y clean 2>/dev/null || true
@@ -453,7 +650,7 @@ cat > /root/LCOJ-THONG-TIN.txt <<EOF
 LCOJ - DOMjudge portable
 =========================
 Tai khoan quan tri : ${ADMIN_USER} / ${ADMIN_PASS}
-Duong dan web      : http://localhost/  (tu may that: http://localhost:8080/)
+Duong dan web      : http://localhost:8080/  (nginx trong image nghe 8080)
 Client hoc sinh    : http://<IP_MAY_THAY>:8080/client/LCOJ-Client.zip
 Nhat ky judgehost  : /var/log/domjudge/judgehost/
 Kiem tra dich vu  : systemctl status nginx php8.2-fpm mariadb domjudge-judgehost.target
