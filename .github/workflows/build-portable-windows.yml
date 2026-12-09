@@ -774,6 +774,12 @@ jobs:
           sleep 3
           if ! kill -0 "$QPID" 2>/dev/null; then
             echo "[FAIL] QEMU thoat ngay sau khi khoi dong"
+            { echo "FAIL_STAGE=qemu-died-on-start"
+              echo "qemu_alive=no"
+              echo "console_bytes=$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)"
+              echo "--- 30 dong cuoi console ---"
+              tail -30 "$CONSOLE" 2>/dev/null | tr -d '\r'
+            } > "$SMOKE/smoke-summary.txt"
             tail -30 "$CONSOLE" 2>/dev/null || true
             exit 1
           fi
@@ -817,7 +823,16 @@ jobs:
             echo "------------------------------------"
             # Giu console lai de buoc sau day len release (kenh doc duoc).
             cp -f "$CONSOLE" "$SMOKE/console-full.log" 2>/dev/null || true
-            echo "READY=0 CODE=$CODE WAIT=${WAIT_READY}s" > "$SMOKE/smoke-summary.txt"
+            { echo "FAIL_STAGE=login-not-200-after-${WAIT_READY}s"
+              echo "READY=0 CODE=$CODE WAIT=${WAIT_READY}s"
+              echo "qemu_alive=$(kill -0 "$QPID" 2>/dev/null && echo yes || echo no)"
+              echo "console_bytes=$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)"
+              echo "console_lines=$(wc -l < "$CONSOLE" 2>/dev/null || echo 0)"
+              echo "guest_reached_login_prompt=$(grep -c 'lcoj-base login:' "$CONSOLE" 2>/dev/null || echo 0)"
+              echo "guest_nginx_running=$(grep -c 'Started.*nginx' "$CONSOLE" 2>/dev/null || echo 0)"
+              echo "host_curl_18080=$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:18080/login 2>/dev/null || echo 000)"
+              echo "port_18080_listen=$(ss -lnt 2>/dev/null | grep -c ':18080' || echo 0)"
+            } > "$SMOKE/smoke-summary.txt"
             exit 1
           fi
           echo ">>> [PASS] /login = 200 sau ${_}s"
@@ -917,6 +932,12 @@ jobs:
               echo "## Tong ket"
               echo '```'
               cat "$SMOKE/smoke-summary.txt"
+              echo '```'
+              echo ""
+            else
+              echo "## Tong ket"
+              echo '```'
+              echo "(khong co smoke-summary.txt - buoc smoke thoat truoc khi ghi)"
               echo '```'
               echo ""
             fi
