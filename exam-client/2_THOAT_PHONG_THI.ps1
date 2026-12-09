@@ -98,7 +98,7 @@ if ($probeMutex) {
 }
 
 # --- 1. Tra registry ----------------------------------------------------------
-Write-Step '1/5  Tra DisableTaskMgr = 0 va DisableLockWorkstation = 0...'
+Write-Step '1/6  Tra DisableTaskMgr = 0 va DisableLockWorkstation = 0...'
 try {
     if (Test-Path -LiteralPath $policyKey) {
         foreach ($name in @('DisableTaskMgr', 'DisableLockWorkstation')) {
@@ -122,7 +122,7 @@ try {
 # 1_MO_PHONG_THI.bat (may giao vien) mo inbound TCP cho cong thi va dat ten
 # quy tac LCOJ-Server-<port>. Neu may client cung chay 1_MO... (thi het nhan)
 # thi rule nay nam lai. Go sach o day.
-Write-Step '1b/5  Go firewall rule LCOJ-Server-* ...'
+Write-Step '2/6  Go firewall rule LCOJ-Server-* ...'
 $fwRemoved = 0
 try {
     $fwOut = & netsh advfirewall firewall show rule name=all 2>$null | Out-String
@@ -147,7 +147,7 @@ try {
 }
 
 # --- 2. Dong trinh duyet Kiosk con sot ---------------------------------------
-Write-Step '2/6  Dong trinh duyet Kiosk con sot lai...'
+Write-Step '3/6  Dong trinh duyet Kiosk con sot lai...'
 $browserNames = @('msedge', 'chrome', 'coccoc', 'firefox', 'brave', 'opera', 'vivaldi', 'operagx', 'launcher')
 $closed = 0
 foreach ($name in $browserNames) {
@@ -164,20 +164,29 @@ foreach ($name in $browserNames) {
 }
 Write-Step ('     [OK] Da dong ' + $closed + ' tien trinh trinh duyet') 'Green'
 
-# --- 3. Don tien trinh IDE con sot -------------------------------------------
-Write-Step '3/5  Dong Dev-C++ / Code::Blocks con sot lai...'
+# --- 4. Don tien trinh IDE con sot -------------------------------------------
+#
+# Phai khop voi danh sach IDE trong lcoj-lockdown.ps1 (Get-IdeCatalog), neu
+# khong thi IDE hoc sinh mo luc thi se con chay sau khi thoat phong.
+Write-Step '4/6  Dong cac IDE / tien trinh bien dich con sot lai...'
 $ideClosed = 0
-foreach ($name in @('devcpp', 'codeblocks', 'cb_console_runner')) {
+$ideProcs = @(
+    'codeblocks', 'cb_console_runner', 'devcpp',
+    'Code', 'clion64', 'sublime_text', 'geany', 'notepad++',
+    'lazarus', 'fp', 'pycharm64', 'pycharm',
+    'g++', 'gcc', 'gdb', 'mingw32-make'
+)
+foreach ($name in $ideProcs) {
     try {
         foreach ($p in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
             try { $p.Kill(); $ideClosed++ } catch { }
         }
     } catch { }
 }
-Write-Step ('     [OK] Da dong ' + $ideClosed + ' tien trinh IDE') 'Green'
+Write-Step ('     [OK] Da dong ' + $ideClosed + ' tien trinh IDE / bien dich') 'Green'
 
 # --- 4. Xoa profile tam + clipboard ------------------------------------------
-Write-Step '4/6  Xoa profile tam cua trinh duyet thi + clipboard...'
+Write-Step '5/6  Xoa profile tam cua trinh duyet thi + clipboard...'
 foreach ($p in @($kioskProfile, $ffProfile)) {
     if ($p -and (Test-Path -LiteralPath $p)) {
         try {
@@ -197,7 +206,7 @@ try {
 Write-Step '     [OK] Da don sach' 'Green'
 
 # --- 5. Bat lai explorer.exe / taskbar ---------------------------------------
-Write-Step '5/5  Bat lai thanh Taskbar va Start Menu...'
+Write-Step '6/6  Bat lai thanh Taskbar va Start Menu...'
 try {
     $explorer = @(Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)
     if ($explorer.Count -eq 0) {
