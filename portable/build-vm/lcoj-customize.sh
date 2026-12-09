@@ -77,10 +77,34 @@ if [ -d "${PAYLOAD}/custom-ui/public" ]; then
         ls -1 "${PUBLIC_DIR}/js/custom/" 2>/dev/null | sed 's/^/  [JS] /' || true
     fi
 
+    # ---- Ghi de template de Viet hoa giao dien ----
+    #
+    # ⚠ TRUOC DAY SAI: copy vao templates/lcoj/ - thu muc con.
+    # Twig tim template theo TEN TUONG DOI tu templates/, nen muon ghi de
+    # jury/menu.html.twig thi file phai nam o:
+    #       templates/jury/menu.html.twig        <- dung
+    #       templates/lcoj/jury/menu.html.twig   <- SAI, khong bao gio duoc dung
+    #
+    # Nay copy 1-1, giu nguyen cay thu muc, de de dang ghi de bat ky template nao.
+    #
+    # DANH SACH ghi de hien tai (xem custom-ui/templates/):
+    #   jury/menu.html.twig  - thanh dieu huong (judgehosts -> May cham bai...)
     if [ -d "${PAYLOAD}/custom-ui/templates" ]; then
-        # Template override (neu repo co)
-        mkdir -p "${WEBAPP_DIR}/templates/lcoj"
-        cp -a "${PAYLOAD}/custom-ui/templates/." "${WEBAPP_DIR}/templates/lcoj/" 2>/dev/null || true
+        N_TPL=0
+        while IFS= read -r -d '' f; do
+            rel="${f#"${PAYLOAD}/custom-ui/templates/"}"
+            dst="${WEBAPP_DIR}/templates/${rel}"
+            mkdir -p "$(dirname "$dst")"
+            cp -f "$f" "$dst"
+            echo "  [TPL] ghi de ${rel}"
+            N_TPL=$((N_TPL + 1))
+        done < <(find "${PAYLOAD}/custom-ui/templates" -type f -name '*.twig' -print0 2>/dev/null)
+        if [ "$N_TPL" -eq 0 ]; then
+            echo "  [TPL] khong co file .twig nao de ghi de"
+        fi
+        # Xoa template cu o vi tri sai (neu ban truoc de lai)
+        rm -rf "${WEBAPP_DIR}/templates/lcoj" 2>/dev/null || true
+        chown -R www-data:www-data "${WEBAPP_DIR}/templates" 2>/dev/null || true
     fi
 
     if [ -d "${PAYLOAD}/custom-ui/public/images" ]; then
