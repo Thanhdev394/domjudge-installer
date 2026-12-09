@@ -80,7 +80,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          mkdir -p staging
+          mkdir -p staging /tmp/diag
+          # Ghi moi thu ra download.log: buoc "Day log len release body"
+          # se doc file nay de biet TAI SAO khong tai duoc image.
+          exec > >(tee /tmp/diag/download.log) 2>&1
           cd staging
 
           # Tim asset nao la .qcow2 (co the nam trong zip hoac roi)
@@ -107,18 +110,57 @@ jobs:
           ls -lh .
           find . -maxdepth 3 -name '*.qcow2' -print
 
-      - name: Xac dinh file .qcow2
+      - name: Xac dinh file .qcow2 (giai nen zip neu can)
         id: img
         run: |
           set -euo pipefail
+          # Release portable KHONG co .qcow2 roi: image nam BEN TRONG
+          # LCOJ-Portable-Windows.zip (~1.1GB). Neu buoc tai da giai nen thi
+          # da co san; neu chua thi giai nen o day.
+          if ! find staging -name '*.qcow2' -size +100M | grep -q .; then
+            ZIPF=$(find staging -maxdepth 1 -name '*.zip' | head -1)
+            if [ -n "$ZIPF" ]; then
+              echo "Giai nen $ZIPF ..."
+              # Chi lay *.qcow2 - khong can giai nen qemu/ (500MB) hay exam-client/
+              ( cd staging && unzip -o -q "$(basename "$ZIPF")" '*.qcow2' ) || \
+                ( cd staging && unzip -o -q "$(basename "$ZIPF")" )
+              echo "--- sau khi giai nen ---"
+              find staging -name '*.qcow2' -printf '%s %p\n' || true
+            fi
+          fi
+
           IMG=$(find staging -name '*.qcow2' -size +100M | head -1)
           if [ -z "$IMG" ]; then
             echo "LOI: khong tim thay file .qcow2 > 100MB" >&2
-            ls -lhR staging | head -50 >&2
+            echo "--- staging/*.qcow2 (moi kich thuoc) ---"
+            find staging -name '*.qcow2' -printf '%s %p\n' 2>/dev/null || true
+            echo "--- toan bo staging (50 dong dau) ---"
+            ls -lhR staging 2>/dev/null | head -50 || true
+            echo "--- dung luong ---"
+            du -sh staging/* 2>/dev/null || true
             exit 1
           fi
           echo "Tim thay: $IMG ($(stat -c %s "$IMG") bytes)"
           echo "path=$PWD/$IMG" >> "$GITHUB_OUTPUT"
+
+      - name: Liet ke noi dung zip phat hanh (bang chung)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/diag
+          ZIPF=$(find staging -maxdepth 1 -name '*.zip' | head -1)
+          if [ -z "$ZIPF" ]; then
+            echo "(khong co file zip nao trong staging)" | tee /tmp/diag/ziplist.log
+            exit 0
+          fi
+          echo "=== $ZIPF ($(stat -c %s "$ZIPF") bytes) ===" | tee /tmp/diag/ziplist.log
+          echo "--- TOAN BO noi dung (co the rat dai) ---" >> /tmp/diag/ziplist.log
+          unzip -l "$ZIPF" >> /tmp/diag/ziplist.log 2>&1 || true
+          echo "" >> /tmp/diag/ziplist.log
+          echo "--- chi cac file .log (nghi van: log cua lan build lot vao) ---" | tee -a /tmp/diag/ziplist.log
+          unzip -l "$ZIPF" 2>/dev/null | grep -iE '\.log|\.txt$' | awk '{print $4}' | head -40 | tee -a /tmp/diag/ziplist.log || true
+          echo "" >> /tmp/diag/ziplist.log
+          echo "--- file o goc zip (khong phai thu muc) ---" | tee -a /tmp/diag/ziplist.log
+          unzip -l "$ZIPF" 2>/dev/null | awk 'NF>=4 && $4 !~ /\/$/ && $4 !~ /\//' | head -30 | tee -a /tmp/diag/ziplist.log || true
 
       - name: Tao SSH key chan doan
         id: key
@@ -224,6 +266,12 @@ jobs:
             echo "Run: ${{ github.run_id }}"
             echo ""
             echo '```'
+            echo "### NOI DUNG ZIP PHAT HANH ###"
+            cat /tmp/diag/ziplist.log 2>/dev/null | head -80 || echo "(khong co)"
+            echo ""
+            echo "### BUOC TAI IMAGE ###"
+            cat /tmp/diag/download.log 2>/dev/null | head -60 || echo "(khong co download.log)"
+            echo ""
             echo "### A. PORT :8080 ###"
             cat /tmp/lcoj-diagnose/A-port.log 2>/dev/null | head -60 || echo "(khong co)"
             echo ""
