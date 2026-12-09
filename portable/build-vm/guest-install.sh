@@ -2152,17 +2152,29 @@ fi
 # Ta sua ca hai: ten dung + START + XAC MINH THAT.
 JD_UNIT='domjudge-judgedaemon@0.service'
 
-# Kiem tra ten file unit that su ton tai truoc khi goi systemctl.
-if [ ! -f "/etc/systemd/system/${JD_UNIT}" ]; then
-    echo "LOI: khong thay /etc/systemd/system/${JD_UNIT}" >&2
-    # Khong dung 'ls | grep' (shellcheck SC2010): glob truc tiep.
+# ⚠ KHONG duoc kiem tra file "${JD_UNIT}" (= ...@0.service).
+#
+# LOI CUA TOI (lam run 48269831874 that bai):
+#     LOI: khong thay /etc/systemd/system/domjudge-judgedaemon@0.service
+#
+# Nhung "@0" la INSTANCE, khong phai file. systemd sinh instance tu
+# TEMPLATE "@.service" luc can:
+#     /etc/systemd/system/domjudge-judgedaemon@.service   <- file THAT tren dia
+#     domjudge-judgedaemon@0.service                      <- ten INSTANCE
+#
+# systemctl enable/start ...@0.service DUNG va hop le, mien la template
+# "@.service" co mat. Kiem tra template, KHONG kiem tra instance.
+JD_TEMPLATE='domjudge-judgedaemon@.service'
+if [ ! -f "/etc/systemd/system/${JD_TEMPLATE}" ]; then
+    echo "LOI: khong thay /etc/systemd/system/${JD_TEMPLATE} (template unit)" >&2
+    echo "     systemd can TEMPLATE nay de tao instance @0." >&2
     for f in /etc/systemd/system/*judge*; do
         [ -e "$f" ] || continue
         echo "     $f" >&2
     done
     exit 1
 fi
-echo "[OK] co /etc/systemd/system/${JD_UNIT}"
+echo "[OK] co /etc/systemd/system/${JD_TEMPLATE} (template)"
 
 # enable lai bang ten CO DUOI .service (idempotent, chay lai vo hai).
 if systemctl enable "$JD_UNIT"; then
