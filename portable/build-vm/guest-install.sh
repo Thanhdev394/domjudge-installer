@@ -1543,14 +1543,51 @@ APTCONF
     echo "Tao chroot cham bai (debootstrap) - co the mat 3-15 phut..."
     echo "Ep apt noninteractive: DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-noninteractive}, APT::Get::Assume-Yes=true"
 
-    # Danh sach goi trong chroot:
-    #   -i : goi "install deps" - goi ma DEB_BUILD re (trinh bien dich)
-    #   -r : goi runtime
+    # =====================================================================
+    # THAM SO dj_make_chroot - DOC KY TRUOC KHI SUA
+    # =====================================================================
     #
-    # ⚠ TRUOC DAY THIEU gcc,g++: chi co python3 va JDK. Nghia la bai nop
-    #   C/C++ se KHONG BIEN DICH DUOC trong chroot -> hoc sinh lam bai dung
-    #   van bi "Compiler exited with nonzero exit code". Phai co gcc,g++.
-    #   Day cung la cac goi dj_make_chroot mac dinh cua upstream.
+    # Trong dj_make_chroot.in:
+    #   -i  ->  INSTALLDEBS_EXTRA  (CONG THEM vao INSTALLDEBS, dong 251)
+    #   -r  ->  REMOVEDEBS_EXTRA   (CONG THEM vao REMOVEDEBS,  dong 252)
+    #           va dong 463 chay:  apt-get remove --purge $REMOVEDEBS
+    #
+    # --- VI SAO BAN CU SAI (nghiem trong) ---
+    #
+    # Ban cu truyen:
+    #     -r default-jdk-headless,default-jre-headless,pypy3
+    #
+    # NHUNG Debian branch cua dj_make_chroot (dong 181) DA cai san:
+    #     INSTALLDEBS="gcc g++ make default-jdk-headless \
+    #                  default-jre-headless pypy3 locales"
+    #
+    # Nen `-r` o day nghia la: CAI XONG ROI XOA -- purge dung 3 goi
+    # default-jdk-headless, default-jre-headless, pypy3!
+    #
+    # Ket qua: chroot KHONG con JDK, KHONG con pypy3.
+    #   - Hoc sinh nop Java  -> "Compiler exited with nonzero exit code"
+    #   - Hoc sinh nop Python-> chi con python3 thuong, khong co pypy3
+    #                          (van chay duoc, nhung khong dung cau hinh
+    #                           nhanh ma DOMjudge khuyen nghi)
+    # Build VAN XANH vi dj_make_chroot khong coi day la loi.
+    #
+    # --- VI SAO -i gcc,g++ LA THUA ---
+    #
+    # gcc va g++ DA co trong INSTALLDEBS mac dinh (dong 181). Them vao
+    # chi lam danh sach thanh "gcc g++ ... gcc g++ python3" (trung lap).
+    # apt-get chap nhan trung lap, vo hai - nhung de cho ro rang, ta chi
+    # giu lai goi THUC SU THIEU.
+    #
+    # python3: KHONG co trong danh sach Debian (chi co o nhanh Ubuntu cho
+    # i386). Vi vay -i python3 la DUNG va CAN THIET.
+    #
+    # --- SUA ---
+    #
+    #   1. BO HOAN TOAN -r (khong xoa gi ca).
+    #   2. -i chi giu python3 (gcc/g++ da co san).
+    #   3. Sau khi dj_make_chroot xong, KIEM TRA chroot that su co
+    #      gcc, g++, python3, java => neu thieu thi FAIL, khong the doan.
+    # =====================================================================
     if ! timeout -k 30s 25m env \
             DEBIAN_FRONTEND=noninteractive \
             DEBCONF_NONINTERACTIVE_SEEN=true \
@@ -1560,8 +1597,7 @@ APTCONF
             "$DJ_MAKE_CHROOT" \
             -d "${CHROOT_DIR}" \
             -D Debian -R stable \
-            -i gcc,g++,python3 \
-            -r default-jdk-headless,default-jre-headless,pypy3 \
+            -i python3 \
             -y 2>&1 | tee /tmp/lcoj-chroot.log; then
         RC=${PIPESTATUS[0]}
         echo "LOI: dj_make_chroot that bai (rc=$RC). 80 dong cuoi:" >&2
@@ -1588,6 +1624,58 @@ APTCONF
 else
     echo "Chroot da ton tai - bo qua dj_make_chroot"
 fi
+
+# ---- 8.1b XAC MINH CHROOT THAT SU CO TRINH BIEN DICH ----
+#
+# Khong tin dong "Done building chroot" cua dj_make_chroot: lich su cho
+# thay ban cu truyen -r default-jdk-headless,... => apt-get remove --purge
+# XOA dung 3 goi do ngay sau khi cai, roi van in "Done". Build xanh, chroot
+# khong con JDK.
+#
+# Kiem tra truc tiep file thuc thi ben trong chroot. Day la bang chung
+# khong the gia duoc.
+echo "--- 8.1b xac minh trinh bien dich trong chroot ---"
+CHROOT_FAIL=0
+check_chroot_bin() {
+    _desc=$1; _path=$2
+    if [ -x "${CHROOT_DIR}${_path}" ]; then
+        printf '  [OK]   %-28s %s\n' "$_desc" "$_path"
+    else
+        printf '  [THIEU] %-27s %s\n' "$_desc" "$_path" >&2
+        CHROOT_FAIL=1
+    fi
+}
+check_chroot_bin "gcc (C)"        /usr/bin/gcc
+check_chroot_bin "g++ (C++)"      /usr/bin/g++
+check_chroot_bin "python3"        /usr/bin/python3
+check_chroot_bin "java (JDK)"     /usr/bin/java
+check_chroot_bin "javac"          /usr/bin/javac
+check_chroot_bin "make"           /usr/bin/make
+
+# Thu chay that: bien dich mot chuong trinh C++ nho TRONG chroot.
+# Neu chi kiem tra file ton tai, ta bo sot truong hop thieu libstdc++ dev.
+CPP_TEST="${CHROOT_DIR}/tmp/lcoj-cpp-test.cpp"
+if [ "$CHROOT_FAIL" -eq 0 ]; then
+    printf '#include <iostream>\nint main(){std::cout<<"ok";return 0;}\n' > "$CPP_TEST"
+    if chroot "${CHROOT_DIR}" /bin/bash -c \
+         'g++ -O2 -o /tmp/lcoj-cpp-test /tmp/lcoj-cpp-test.cpp && /tmp/lcoj-cpp-test' \
+         2>/tmp/lcoj-cpp-test.err | grep -q '^ok$'; then
+        echo "  [OK]   bien dich + chay thu C++ TRONG chroot: thanh cong"
+    else
+        echo "  [LOI]  bien dich thu C++ trong chroot THAT BAI:" >&2
+        sed 's/^/         /' /tmp/lcoj-cpp-test.err >&2 || true
+        CHROOT_FAIL=1
+    fi
+    rm -f "$CPP_TEST" "${CHROOT_DIR}/tmp/lcoj-cpp-test" \
+          "${CHROOT_DIR}/tmp/lcoj-cpp-test.cpp" 2>/dev/null || true
+fi
+
+if [ "$CHROOT_FAIL" -ne 0 ]; then
+    echo "LOI: chroot KHONG du trinh bien dich - hoc sinh se khong cham duoc bai." >&2
+    echo "     Ngoi dung hop (gcc/g++/python3/JDK) phai co trong ${CHROOT_DIR}." >&2
+    exit 1
+fi
+echo "[OK] chroot co day du gcc, g++, python3, JDK va bien dich thu thanh cong"
 
 # ---- 8.2 user/group ----
 # Da tao day du o step 2.1 (domjudge-run-0..3). Chi kiem tra lai.
@@ -1764,13 +1852,32 @@ sed -e "s|@judgehost_bindir@|${JUDGE_BINDIR}|g" \
     "$JD_SRC" \
     > /etc/systemd/system/domjudge-judgedaemon@.service
 
-# Khang dinh: KHONG con placeholder nao trong file vua sinh. Dat ngay sau
-# sed de neu con thi bao loi tai cho, khong phai doi den cuoi buoc.
-if grep -qE '@[A-Za-z_]+@' /etc/systemd/system/domjudge-judgedaemon@.service; then
-    echo "LOI: sed chua thay het placeholder trong domjudge-judgedaemon@.service:" >&2
-    grep -nE '@[A-Za-z_]+@' /etc/systemd/system/domjudge-judgedaemon@.service \
-        | sed 's/^/     /' >&2
+# Khang dinh: KHONG con placeholder CO HIEU LUC nao trong file vua sinh.
+#
+# ⚠ BAY DA DINH THAT (lam hong build 48261504144):
+#
+#   Template upstream judge/domjudge-judgedaemon@.service.in dong 7 co:
+#       # If you want multiple instances, they will need a separate user
+#       # @RUNUSER@-0, @RUNUSER@-1, etc.
+#
+#   Day la COMMENT. sed CUA TA DA thay @RUNUSER@ -> domjudge, nhung neu
+#   sed KHONG chay (vd nguon da la file configure san, hoac sed loi) thi
+#   chuoi '@RUNUSER@' van con NAM TRONG COMMENT.
+#
+#   systemd BO QUA comment -> unit file VAN CHAY BINH THUONG. Nhung lenh
+#   `grep -qE '@[A-Za-z_]+@'` cu quet CA FILE nen bat nham comment va
+#   `exit 1` -> ca build chet chi vi mot dong ghi chu.
+#
+#   Sua: bo qua dong comment (# ...) va dong trong. Chi con placeholder o
+#   dong CO HIEU LUC (ExecStart=..., User=...) moi la loi that.
+if grep -vE '^[[:space:]]*(#|$)' /etc/systemd/system/domjudge-judgedaemon@.service \
+     | grep -qE '@[A-Za-z_]+@'; then
+    echo "LOI: domjudge-judgedaemon@.service con placeholder o DONG CO HIEU LUC:" >&2
+    grep -vE '^[[:space:]]*(#|$)' /etc/systemd/system/domjudge-judgedaemon@.service \
+        | grep -nE '@[A-Za-z_]+@' | sed 's/^/     /' >&2
     exit 1
+else
+    echo "[OK] khong con placeholder co hieu luc trong domjudge-judgedaemon@.service"
 fi
 
 
