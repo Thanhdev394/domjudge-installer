@@ -734,13 +734,17 @@ jobs:
           # runner 4 vCPU. Lan chay 48362486592 dat WAIT=300s va that bai o
           # giay thu 2.5 cua console (moi toi network-pre.target) - day la
           # thieu kien nhan, KHONG phai loi san pham. Luon cho du 1500s.
-          ACCEL=(-accel tcg -cpu max)
+          # TCG: KHONG dat -cpu max. Ban diagnose-image.sh da boot duoc toi
+          # "lcoj-base login:" dung ACCEL=() rong (TCG mac dinh cua QEMU).
+          # Khi them "-cpu max", console dung han o giay 2.7-3.8, QEMU van
+          # song, khong panic: kernel treo tren CPU model khong day du.
+          ACCEL=()
           WAIT_READY=1500
           if [ -w /dev/kvm ]; then
             ACCEL=(-enable-kvm -cpu host)
             echo ">>> co /dev/kvm -> dung KVM (boot nhanh)"
           else
-            echo ">>> khong co /dev/kvm -> dung TCG (boot ~900s, cho toi ${WAIT_READY}s)"
+            echo ">>> khong co /dev/kvm -> TCG mac dinh (boot ~900s, cho toi ${WAIT_READY}s)"
           fi
 
           # Cau hinh nay COPY NGUYEN tu portable/tools/diagnose-image.sh - ban
