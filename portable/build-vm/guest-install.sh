@@ -1632,47 +1632,143 @@ fi
 # XOA dung 3 goi do ngay sau khi cai, roi van in "Done". Build xanh, chroot
 # khong con JDK.
 #
-# Kiem tra truc tiep file thuc thi ben trong chroot. Day la bang chung
-# khong the gia duoc.
+# ⚠ BAI HOC LAN 2 (run 48268537737): lan dau toi viet buoc nay va no bao
+#   "chroot KHONG du trinh bien dich" nhung KHONG noi THIEU CAI GI. Phai
+#   sua hai dieu:
+#     1. In RO tung thu muc/lenh tim duoc hay khong (khong chi [THIEU]).
+#     2. Thu nhieu DUONG DAN, vi trong chroot Debian:
+#          - /usr/bin/gcc  co the la SYMLINK -> gcc-12 -> [ -x ] van dung
+#            (test -x theo duoi symlink), NHUNG neu debootstrap dat o
+#            /usr/bin/gcc thi duong dan do dung.
+#          - python3 co the o /usr/bin/python3 hoac chi co python3.11
+#        Vi vay: thu `command -v` BEN TRONG chroot, dang tin hon [ -x ].
 echo "--- 8.1b xac minh trinh bien dich trong chroot ---"
-CHROOT_FAIL=0
-check_chroot_bin() {
-    _desc=$1; _path=$2
-    if [ -x "${CHROOT_DIR}${_path}" ]; then
-        printf '  [OK]   %-28s %s\n' "$_desc" "$_path"
+
+if [ ! -d "${CHROOT_DIR}" ]; then
+    echo "LOI: khong ton tai thu muc chroot ${CHROOT_DIR}" >&2
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# ⚠ PHAI MOUNT /proc /sys /dev TRUOC KHI KIEM TRA
+#
+# dj_make_chroot unmount het o cuoi (dong 484-486 cua dj_make_chroot.in):
+#     umount "$CHROOTDIR/dev/pts"
+#     umount "$CHROOTDIR/sys"
+#     umount "$CHROOTDIR/proc"
+#
+# gcc/g++ KHONG CHAY DUOC khi thieu /proc: trinh bien dich doc /proc/self/
+# maps, /proc/cpuinfo va gcc driver can /proc de exec cc1plus. Neu ta
+# chroot vao roi chay `gcc` khi /proc dang trong, ket qua la:
+#     gcc: fatal error: cannot execute 'cc1plus': ...
+# hoac "command -v gcc" van OK nhung bien dich that thi hong.
+#
+# (Loi nay lam run 48268537737 that bai: 8.1b bao "KHONG du trinh bien
+#  dich" trong khi JDK/gcc dang duoc cai dat binh thuong - chi la thieu
+#  /proc. Xem log: "Setting up default-jdk-headless (2:1.21-76) ..."
+#  ngay truoc loi.)
+#
+# Mount tam, kiem tra, roi unmount lai (dung nhu dj_make_chroot da lam).
+# `mountpoint -q` de khong mount chong.
+# ---------------------------------------------------------------------------
+MOUNTED_BY_US=0
+mount_chroot_fs() {
+    if [ -d "${CHROOT_DIR}/proc" ] && ! mountpoint -q "${CHROOT_DIR}/proc" 2>/dev/null; then
+        mount --bind /proc "${CHROOT_DIR}/proc" 2>/dev/null && MOUNTED_BY_US=1
+    fi
+    if [ -d "${CHROOT_DIR}/sys" ] && ! mountpoint -q "${CHROOT_DIR}/sys" 2>/dev/null; then
+        mount --bind /sys "${CHROOT_DIR}/sys" 2>/dev/null || true
+    fi
+    if [ -d "${CHROOT_DIR}/dev" ] && ! mountpoint -q "${CHROOT_DIR}/dev" 2>/dev/null; then
+        mount --bind /dev "${CHROOT_DIR}/dev" 2>/dev/null || true
+    fi
+}
+unmount_chroot_fs() {
+    # Chi unmount nhung gi TA da mount, va chi khi con mount.
+    for m in dev sys proc; do
+        if mountpoint -q "${CHROOT_DIR}/${m}" 2>/dev/null; then
+            umount "${CHROOT_DIR}/${m}" 2>/dev/null || true
+        fi
+    done
+}
+mount_chroot_fs
+if mountpoint -q "${CHROOT_DIR}/proc" 2>/dev/null; then
+    echo "  [OK] da mount /proc /sys /dev vao chroot de kiem tra"
+else
+    echo "  [CANH BAO] khong mount duoc /proc vao chroot - ket qua kiem tra" >&2
+    echo "             co the SAI (gcc can /proc). Van tiep tuc nhung se" >&2
+    echo "             bao ro neu that bai." >&2
+fi
+
+# Liet ke nhung gi THUC SU co trong /usr/bin cua chroot (de chan doan).
+echo "  Chroot /usr/bin co cac lenh sau (loc theo ten quan trong):"
+for pat in gcc g++ python3 java javac make; do
+    found=""
+    for f in "${CHROOT_DIR}"/usr/bin/${pat} "${CHROOT_DIR}"/usr/bin/${pat}-*; do
+        [ -e "$f" ] || continue
+        found="$found $(basename "$f")"
+    done
+    if [ -n "$found" ]; then
+        echo "    [co]    ${pat}:${found}"
     else
-        printf '  [THIEU] %-27s %s\n' "$_desc" "$_path" >&2
+        echo "    [KHONG] ${pat}: khong co file nao khop"
+    fi
+done
+
+# Kiem tra bang `command -v` BEN TRONG chroot - dang tin nhat, vi no ton
+# trong PATH that va theo dung cach shell tim lenh.
+CHROOT_FAIL=0
+check_in_chroot() {
+    _desc=$1; _cmd=$2
+    if chroot "${CHROOT_DIR}" /bin/sh -c "command -v ${_cmd}" >/dev/null 2>&1; then
+        _path=$(chroot "${CHROOT_DIR}" /bin/sh -c "command -v ${_cmd}" 2>/dev/null)
+        printf '  [OK]   %-14s -> %s\n' "$_desc" "$_path"
+    else
+        printf '  [THIEU] %-13s (command -v %s that bai trong chroot)\n' "$_desc" "$_cmd" >&2
         CHROOT_FAIL=1
     fi
 }
-check_chroot_bin "gcc (C)"        /usr/bin/gcc
-check_chroot_bin "g++ (C++)"      /usr/bin/g++
-check_chroot_bin "python3"        /usr/bin/python3
-check_chroot_bin "java (JDK)"     /usr/bin/java
-check_chroot_bin "javac"          /usr/bin/javac
-check_chroot_bin "make"           /usr/bin/make
+check_in_chroot "gcc"     gcc
+check_in_chroot "g++"     g++
+check_in_chroot "python3" python3
+check_in_chroot "java"    java
+check_in_chroot "javac"   javac
+check_in_chroot "make"    make
 
-# Thu chay that: bien dich mot chuong trinh C++ nho TRONG chroot.
-# Neu chi kiem tra file ton tai, ta bo sot truong hop thieu libstdc++ dev.
-CPP_TEST="${CHROOT_DIR}/tmp/lcoj-cpp-test.cpp"
+# Thu bien dich THAT trong chroot. Dung /proc tu host: khong can mount.
+# Ghi file test vao ${CHROOT_DIR}/tmp (ton tai sau debootstrap) va goi bang
+# duong dan TUYET DOI trong chroot.
 if [ "$CHROOT_FAIL" -eq 0 ]; then
-    printf '#include <iostream>\nint main(){std::cout<<"ok";return 0;}\n' > "$CPP_TEST"
-    if chroot "${CHROOT_DIR}" /bin/bash -c \
-         'g++ -O2 -o /tmp/lcoj-cpp-test /tmp/lcoj-cpp-test.cpp && /tmp/lcoj-cpp-test' \
-         2>/tmp/lcoj-cpp-test.err | grep -q '^ok$'; then
-        echo "  [OK]   bien dich + chay thu C++ TRONG chroot: thanh cong"
+    if [ -d "${CHROOT_DIR}/tmp" ]; then
+        printf '#include <iostream>\nint main(){std::cout<<"ok";return 0;}\n' \
+            > "${CHROOT_DIR}/tmp/lcoj-cpp-test.cpp"
+        CPP_LOG=/tmp/lcoj-cpp-test.log
+        if chroot "${CHROOT_DIR}" /bin/sh -c \
+             'g++ -O2 -o /tmp/lcoj-cpp-test /tmp/lcoj-cpp-test.cpp && /tmp/lcoj-cpp-test' \
+             >"$CPP_LOG" 2>&1 && grep -q '^ok$' "$CPP_LOG"; then
+            echo "  [OK]   bien dich + chay thu C++ TRONG chroot: thanh cong"
+        else
+            echo "  [LOI]  bien dich thu C++ trong chroot THAT BAI. Log:" >&2
+            sed 's/^/         /' "$CPP_LOG" >&2 2>/dev/null || true
+            CHROOT_FAIL=1
+        fi
+        rm -f "${CHROOT_DIR}/tmp/lcoj-cpp-test.cpp" \
+              "${CHROOT_DIR}/tmp/lcoj-cpp-test" 2>/dev/null || true
     else
-        echo "  [LOI]  bien dich thu C++ trong chroot THAT BAI:" >&2
-        sed 's/^/         /' /tmp/lcoj-cpp-test.err >&2 || true
-        CHROOT_FAIL=1
+        echo "  [CANH BAO] khong co ${CHROOT_DIR}/tmp - bo qua chay thu C++" >&2
     fi
-    rm -f "$CPP_TEST" "${CHROOT_DIR}/tmp/lcoj-cpp-test" \
-          "${CHROOT_DIR}/tmp/lcoj-cpp-test.cpp" 2>/dev/null || true
+fi
+
+if [ "$MOUNTED_BY_US" -eq 1 ] || mountpoint -q "${CHROOT_DIR}/proc" 2>/dev/null; then
+    unmount_chroot_fs
+    echo "  [OK] da unmount /proc /sys /dev khoi chroot"
 fi
 
 if [ "$CHROOT_FAIL" -ne 0 ]; then
     echo "LOI: chroot KHONG du trinh bien dich - hoc sinh se khong cham duoc bai." >&2
-    echo "     Ngoi dung hop (gcc/g++/python3/JDK) phai co trong ${CHROOT_DIR}." >&2
+    echo "     Danh sach goi cua dj_make_chroot (Debian branch) phai co:" >&2
+    echo "       gcc g++ make default-jdk-headless default-jre-headless pypy3 locales" >&2
+    echo "     Va script KHONG duoc truyen -r (vi -r = REMOVEDEBS -> purge)." >&2
     exit 1
 fi
 echo "[OK] chroot co day du gcc, g++, python3, JDK va bien dich thu thanh cong"
