@@ -53,6 +53,7 @@ $script:PolicyKey      = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Polici
 # ------------------------------------------------------------------ trang thai
 $script:Password        = $SupervisorPassword
 $script:RegWasWritten   = $false
+$script:PolicyWritten   = @()
 $script:DisplayBefore   = $null
 $script:DisplayChanged  = $false
 $script:BrowserProcess  = $null
@@ -830,11 +831,35 @@ function Invoke-SystemCheck {
 
 # ================================================================ KHOA / MO KHOA
 function Set-PolicyValue {
+    # Tra ve $true neu ghi duoc, $false neu khong. KHONG BAO GIO nem loi.
+    #
+    # LY DO (loi that tu may hoc sinh):
+    #   Access to the registry key
+    #   HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\System
+    #   is denied.
+    #
+    # HKCU\...\Policies la VUNG GPO. Tren may trong domain truong hoc, hoac
+    # may co phan mem quan ly (Intune/SCCM/Deep Freeze), khoa nay do GPO giu
+    # va tai khoan hoc sinh KHONG duoc ghi vao.
+    #
+    # Truoc day ham nay dung -ErrorAction Stop -> nem exception -> roi vao
+    # catch toan cuc -> Hien MessageBox "Da xay ra loi" -> thoat -> KHONG MO
+    # TRINH DUYET. Nghia la hoc sinh bi chan khoi phong thi chi vi 2 policy
+    # phu (khoa Task Manager / khoa man hinh), du moi thu khac deu PASS.
+    #
+    # Chinh sach: co gang ghi; that bai thi GHI LOG va DI TIEP. Khoa man
+    # hinh va Task Manager la lop bao ve PHU, khong phai dieu kien vao thi.
     param([string]$Name, [int]$Value)
-    if (-not (Test-Path -LiteralPath $script:PolicyKey)) {
-        $null = New-Item -Path $script:PolicyKey -Force -ErrorAction Stop
+    try {
+        if (-not (Test-Path -LiteralPath $script:PolicyKey)) {
+            $null = New-Item -Path $script:PolicyKey -Force -ErrorAction Stop
+        }
+        $null = Set-ItemProperty -Path $script:PolicyKey -Name $Name -Value $Value -Type DWord -Force -ErrorAction Stop
+        return $true
+    } catch {
+        Write-Log ('[CANH BAO] Khong ghi duoc policy {0}={1}: {2}' -f $Name, $Value, $_.Exception.Message)
+        return $false
     }
-    $null = Set-ItemProperty -Path $script:PolicyKey -Name $Name -Value $Value -Type DWord -Force -ErrorAction Stop
 }
 
 function Clear-PolicyValue {
@@ -961,9 +986,14 @@ function Invoke-Restore {
         $script:DisplayChanged = $false
     }
 
-    # 3. Tra registry ve 0
-    Clear-PolicyValue -Name 'DisableTaskMgr'
-    Clear-PolicyValue -Name 'DisableLockWorkstation'
+    # 3. Tra registry ve 0 - CHI tra nhung policy chinh ta da ghi duoc.
+    #    Neu GPO chan thi chinh ta chua ghi duoc gi -> khong dung vao.
+    if ($script:PolicyWritten.Count -gt 0) {
+        foreach ($pn in $script:PolicyWritten) {
+            Clear-PolicyValue -Name $pn
+        }
+        $script:PolicyWritten = @()
+    }
     $script:RegWasWritten = $false
 
     # 4. Xoa profile tam + clipboard
@@ -1323,10 +1353,32 @@ function Invoke-Main {
     Clear-ClipboardData
 
     # 3.4 Ghi policy khoa Task Manager / khoa man hinh
-    Set-PolicyValue -Name 'DisableTaskMgr' -Value 1
-    Set-PolicyValue -Name 'DisableLockWorkstation' -Value 1
-    $script:RegWasWritten = $true
-    Write-Log 'Da ghi DisableTaskMgr=1, DisableLockWorkstation=1 vao HKCU'
+    #
+    # Day la lop bao ve PHU. Neu bi GPO/domain chan thi chi canh bao,
+    # TUYET DOI khong duoc chan hoc sinh vao phong thi.
+    $taskMgrOk  = Set-PolicyValue -Name 'DisableTaskMgr' -Value 1
+    $lockWksOk  = Set-PolicyValue -Name 'DisableLockWorkstation' -Value 1
+    if ($taskMgrOk -and $lockWksOk) {
+        $script:RegWasWritten = $true
+        Write-Log 'Da ghi DisableTaskMgr=1, DisableLockWorkstation=1 vao HKCU'
+    } else {
+        # Chi tra nhung policy da ghi duoc -> tranh go nham cai dat cua GPO
+        if ($taskMgrOk) { $script:PolicyWritten += @('DisableTaskMgr') }
+        if ($lockWksOk) { $script:PolicyWritten += @('DisableLockWorkstation') }
+        if ($script:PolicyWritten.Count -gt 0) {
+            $script:RegWasWritten = $true
+        }
+        Write-Host ''
+        Write-Host ('  [CANH BAO] Khong khoa duoc ' +
+            $(if (-not $taskMgrOk) { 'Task Manager ' } else { '' }) +
+            $(if (-not $lockWksOk) { 'man hinh (Win+L) ' } else { '' }) +
+            'bang registry.') -ForegroundColor Yellow
+        Write-Host '            May nay duoc quan ly boi GPO/domain nen khoa nay' -ForegroundColor Yellow
+        Write-Host '            bi chan. VAN VAO THI BINH THUONG - giam thi chi can' -ForegroundColor Yellow
+        Write-Host '            quan sat man hinh.' -ForegroundColor Yellow
+        Write-Host ''
+        Write-Log ('Policy bi chan: TaskMgr={0} LockWorkstation={1}' -f $taskMgrOk, $lockWksOk)
+    }
 
     # 3.5 Dong cac ung dung khong duoc phep
     Stop-NamedProcesses -Names @(
@@ -1371,16 +1423,38 @@ function Invoke-Main {
     }
 
     # 3.9 Mo trinh duyet thi o che do Kiosk
+    #
+    # TOAN BO khoi nay PHAI an toan: day la buoc cuoi cung de hoc sinh vao
+    # duoc phong thi. Moi loi o day deu dan toi catch toan cuc -> MessageBox
+    # "Da xay ra loi" -> khoi phuc may -> hoc sinh BI CHAN, va luc do
+    # explorer.exe da bi tat nen man hinh trong tron.
+    #
+    # Cac diem tung nem loi:
+    #   - New-Item tao profile kiosk trong %TEMP% (TEMP read-only / ACL chan)
+    #   - Start-Process brave.exe (AV chan, file hong, path dai)
+    #
+    # Chinh sach: thu kiosk truoc; that bai thi MO BINH THUONG (khong kiosk).
+    # Khong bao gio de hoc sinh khong vao duoc thi chi vi tham so kiosk.
     $argList = ''
-    if ($browser.Kind -eq 'firefox') {
-        if (-not (Test-Path -LiteralPath $script:FirefoxProfile)) {
-            $null = New-Item -ItemType Directory -Path $script:FirefoxProfile -Force
+    $profileOk = $true
+    try {
+        if ($browser.Kind -eq 'firefox') {
+            if (-not (Test-Path -LiteralPath $script:FirefoxProfile)) {
+                $null = New-Item -ItemType Directory -Path $script:FirefoxProfile -Force -ErrorAction Stop
+            }
+            $argList = ('-kiosk "{0}" -profile "{1}" -no-remote' -f $script:ExamUrl, $script:FirefoxProfile)
+        } else {
+            if (-not (Test-Path -LiteralPath $script:KioskProfile)) {
+                $null = New-Item -ItemType Directory -Path $script:KioskProfile -Force -ErrorAction Stop
+            }
         }
-        $argList = ('-kiosk "{0}" -profile "{1}" -no-remote' -f $script:ExamUrl, $script:FirefoxProfile)
-    } else {
-        if (-not (Test-Path -LiteralPath $script:KioskProfile)) {
-            $null = New-Item -ItemType Directory -Path $script:KioskProfile -Force
-        }
+    } catch {
+        $profileOk = $false
+        Write-Log ('[CANH BAO] Khong tao duoc profile kiosk: ' + $_.Exception.Message)
+        Write-Host '  [CANH BAO] Khong tao duoc profile kiosk - mo trinh duyet binh thuong.' -ForegroundColor Yellow
+    }
+
+    if ($browser.Kind -ne 'firefox' -and $profileOk) {
         $parts = @(
             ('--kiosk "{0}"' -f $script:ExamUrl),
             '--window-position=0,0',
@@ -1397,20 +1471,49 @@ function Invoke-Main {
             $parts += '--edge-kiosk-type=fullscreen'
         }
         $argList = ($parts -join ' ')
+    } elseif ($browser.Kind -ne 'firefox') {
+        # Khong tao duoc profile kiosk -> mo o che do cua so thuong
+        $argList = ('"{0}"' -f $script:ExamUrl)
     }
 
     Write-Log ('Khoi chay: {0} {1}' -f $browser.Exe, $argList)
-    $script:BrowserProcess = Start-Process -FilePath $browser.Exe -ArgumentList $argList -PassThru -ErrorAction Stop
-    Start-Sleep -Seconds 2
     try {
-        $script:BrowserProcess.Refresh()
-        $script:BrowserMainHwnd = $script:BrowserProcess.MainWindowHandle
-    } catch { }
+        $script:BrowserProcess = Start-Process -FilePath $browser.Exe -ArgumentList $argList -PassThru -ErrorAction Stop
+    } catch {
+        # Kiosk that bai -> thu lai khong tham so (chi mo URL)
+        Write-Log ('[CANH BAO] Kiosk that bai: ' + $_.Exception.Message)
+        Write-Host '  [CANH BAO] Kiosk that bai - mo trinh duyet binh thuong.' -ForegroundColor Yellow
+        try {
+            $script:BrowserProcess = Start-Process -FilePath $browser.Exe -ArgumentList ('"{0}"' -f $script:ExamUrl) -PassThru -ErrorAction Stop
+        } catch {
+            Write-Log ('[LOI] Khong mo duoc trinh duyet: ' + $_.Exception.Message)
+            Write-Host '  [LOI] Khong mo duoc trinh duyet.' -ForegroundColor Red
+            Write-Host ('        Hay mo bang tay: {0}' -f $script:ExamUrl) -ForegroundColor Yellow
+            try { Start-Process $script:ExamUrl } catch { }
+            $script:BrowserProcess = $null
+        }
+    }
+    Start-Sleep -Seconds 2
+    if ($script:BrowserProcess) {
+        try {
+            $script:BrowserProcess.Refresh()
+            $script:BrowserMainHwnd = $script:BrowserProcess.MainWindowHandle
+        } catch { }
+    }
 
     # --- 4. Thanh giam thi + vong lap giam sat -------------------------------
     $title      = $studentName
     $resolution = ('{0}x{1}' -f $script:MaxW, $script:MaxH)
-    Start-SupervisorBar -Title $title -Resolution $resolution -MaxWidthOfScreen $script:MaxW
+    # Thanh giam thi la tien ich, KHONG phai dieu kien thi.
+    # Neu no loi (thieu assembly, khong tao duoc cua so WinForms...), tuyet doi
+    # khong duoc de roi vao catch toan cuc - vi catch se hien MessageBox
+    # "Da xay ra loi" va KHÔI PHỤC MAY trong khi hoc sinh dang thi.
+    try {
+        Start-SupervisorBar -Title $title -Resolution $resolution -MaxWidthOfScreen $script:MaxW
+    } catch {
+        Write-Log ('[CANH BAO] Khong tao duoc thanh giam thi: ' + $_.Exception.Message)
+        Write-Host '  [CANH BAO] Khong tao duoc thanh giam thi - van vao thi binh thuong.' -ForegroundColor Yellow
+    }
 
     return 0
 }

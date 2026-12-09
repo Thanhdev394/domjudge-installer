@@ -1156,7 +1156,64 @@ if grep -E '^[[:space:]]*(location|rewrite|set \$prefix)' "$NGINX_INNER" \
     exit 1
 fi
 echo "[OK] khong con tham chieu /domjudge trong location/rewrite/prefix"
-echo "[OK] nginx-conf-inner phuc vu o goc"
+
+# ---- 6.3 SERVER_NAME phai GIU CONG ----
+#
+# DAY LA LOI "dang nhap xong -> localhost refused to connect".
+#
+# File goc cua DOMjudge co (o CA HAI khoi @domjudgeFront va @domjudgeFrontApi):
+#     fastcgi_param SERVER_NAME $host;
+#
+# Trong nginx, bien $host = ten mien HOAC dia chi IP, KHONG BAO GIO kem port
+# (dinh nghia cua nginx: "$host = host name from the request line, or from
+# the Host request header field, or the server name matching a request").
+# Muon giu port phai dung $http_host.
+#
+# Hau qua:
+#   - Trinh duyet vao http://localhost:8080/  (Host: localhost:8080)
+#   - nginx gui SERVER_NAME = "localhost"  (mat :8080)
+#   - Symfony: $request->getHost() = "localhost"
+#   - Dang nhap xong, DOMjudge goi redirectToRoute('root') -> URL TUYET DOI
+#     http://localhost/            <-- CONG 80, khong co gi lang nghe tren Windows
+#     http://localhost:80 -> ERR_CONNECTION_REFUSED
+#
+# $http_host lay NGUYEN VAN header Host do trinh duyet gui, nen giu ca port.
+# Neu header Host khong co (HTTP/1.0) thi $http_host rong -> dung $host lam
+# du phong:  set $lcoj_server_name $http_host;  if ($lcoj_server_name = '')
+#            { set $lcoj_server_name $host; }
+# (if trong nginx chi duoc dung de gan bien - truong hop nay hop le.)
+echo "--- 6.3 SERVER_NAME phai giu cong ---"
+SERVER_NAME_COUNT=$(grep -c 'fastcgi_param SERVER_NAME \$host;' "$NGINX_INNER" || true)
+if [ "$SERVER_NAME_COUNT" -eq 0 ]; then
+    echo "LOI: khong tim thay 'fastcgi_param SERVER_NAME \$host;' trong $NGINX_INNER" >&2
+    grep -n 'SERVER_NAME' "$NGINX_INNER" >&2 || true
+    exit 1
+fi
+echo "  tim thay ${SERVER_NAME_COUNT} cho can sua (Front + FrontApi)"
+
+# 1) Khai bao bien giu port, dat ngay sau dong "set $prefix '';" (cap server)
+sed -i "s|^set \$prefix '';|set \$prefix '';\nset \$lcoj_server_name \$http_host;\nif (\$lcoj_server_name = '') { set \$lcoj_server_name \$host; }|" "$NGINX_INNER"
+
+# 2) Thay $host -> $lcoj_server_name trong fastcgi_param SERVER_NAME
+sed -i 's|fastcgi_param SERVER_NAME \$host;|fastcgi_param SERVER_NAME \$lcoj_server_name;|g' "$NGINX_INNER"
+
+# 3) Kiem tra bat buoc: khong con '$host' trong SERVER_NAME, va co bien moi
+if grep -q 'fastcgi_param SERVER_NAME \$host;' "$NGINX_INNER"; then
+    echo "LOI: van con 'fastcgi_param SERVER_NAME \$host;' trong $NGINX_INNER" >&2
+    exit 1
+fi
+if ! grep -q 'set \$lcoj_server_name \$http_host;' "$NGINX_INNER"; then
+    echo "LOI: khong them duoc bien \$lcoj_server_name vao $NGINX_INNER" >&2
+    grep -n 'prefix\|server_name' "$NGINX_INNER" >&2 || true
+    exit 1
+fi
+NEW_COUNT=$(grep -c 'fastcgi_param SERVER_NAME \$lcoj_server_name;' "$NGINX_INNER" || true)
+if [ "$NEW_COUNT" -ne "$SERVER_NAME_COUNT" ]; then
+    echo "LOI: so cho SERVER_NAME sau khi sua ($NEW_COUNT) khac truoc ($SERVER_NAME_COUNT)" >&2
+    exit 1
+fi
+echo "  [OK] SERVER_NAME dung \$lcoj_server_name (giu ca port), ${NEW_COUNT} cho"
+echo "[OK] nginx-conf-inner phuc vu o goc VA giu port"
 
 # nginx-conf include nginx-conf-inner qua @domserver_etcdir@ - configure da
 # thay bang duong dan tuyet doi, kiem tra cho chac.
