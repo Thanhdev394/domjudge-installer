@@ -773,6 +773,14 @@ jobs:
             if [ $((_ % 60)) -eq 0 ]; then
               echo ">>>   ... ${_}s, HTTP=$CODE"
               tail -1 "$CONSOLE" 2>/dev/null | tr -d '\r' | cut -c1-120 || true
+              # Chan doan sot: QEMU con song? console con lon ra? CPU co chay?
+              if kill -0 "$QPID" 2>/dev/null; then
+                echo "        qemu=alive console=$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)B cpu=$(ps -o %cpu= -p "$QPID" 2>/dev/null | tr -d ' ')% size=$(du -h "$IMG" 2>/dev/null | cut -f1)"
+              else
+                echo "        [FAIL] QEMU DA CHET (khong con PID $QPID)"
+                tail -40 "$CONSOLE" 2>/dev/null | tr -d '\r' || true
+                exit 1
+              fi
             fi
             sleep 1
           done
