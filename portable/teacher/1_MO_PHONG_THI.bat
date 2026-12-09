@@ -28,6 +28,11 @@ REM  "thoat som" thi chi dat BIEN, roi kiem tra bien do SAU khi khoi dong.
 REM ============================================================================
 setlocal EnableExtensions EnableDelayedExpansion
 
+REM  cd /d "%~dp0": UAC (RunAs) dat working directory ve C:\Windows\System32.
+REM  Khong cd thi QEMU khong tim thay file .qcow2 va chet im lang.
+REM  Phai co ca o day LAN trong nhanh :fw_only ben duoi.
+cd /d "%~dp0"
+
 set "ROOT=%~dp0"
 set "QEMU_DIR=%ROOT%qemu"
 set "QEMU_EXE=%QEMU_DIR%\qemu-system-x86_64.exe"
@@ -40,6 +45,23 @@ set "PORT=8080"
 set "MONPORT=4444"
 set "RAM_MB=3072"
 set "EXITCODE=1"
+
+REM ============================================================================
+REM  NHANH --fw-only: chi mo Firewall roi thoat.
+REM
+REM  Duoc goi qua Start-Process -Verb RunAs tu buoc [3b] khi may chua co
+REM  quyen Admin. O day process DA elevated nen netsh tao rule duoc.
+REM
+REM  profile=any  : popup Firewall cua Windows thuong chi mo cho mang
+REM                 Private; mang phong may/Wi-Fi hay bi xep Public -> hoc
+REM                 sinh van bi chan. any = mo cho ca Public.
+REM  remoteip=LocalSubnet : chi cho phep dang IP trong cung LAN, khong mo
+REM                 ra Internet.
+REM ============================================================================
+if /i "%~1"=="--fw-only" goto :fw_only
+
+>"%STARTLOG%" echo LCOJ 1_MO_PHONG_THI - log chan doan
+>"%STARTLOG%" echo Thoi gian : %DATE% %TIME%
 
 >"%STARTLOG%" echo LCOJ 1_MO_PHONG_THI - log chan doan
 >>"%STARTLOG%" echo Thoi gian : %DATE% %TIME%
@@ -84,6 +106,9 @@ REM ==========================================================================
 REM  3. CONG 8080 BI CHIEM?
 REM ==========================================================================
 set "PORT_BUSY=0"
+REM  CHI khop trang thai LISTENING. Neu chi findstr ":%PORT%" thi mot ket
+REM  noi OUTBOUND cua trinh duyet toi mot cong 8080 nao do cung khop ->
+REM  script tuong nham may thay dang bi chiem cong va dung vo co.
 netstat -ano | findstr /R /C:":%PORT% .*LISTENING" >nul
 if not errorlevel 1 set "PORT_BUSY=1"
 
@@ -115,8 +140,22 @@ if not errorlevel 1 set "FW_EXIST=1"
 
 if "%FW_EXIST%"=="1" goto :fw_xong
 
+REM --- Chua co rule: thu tao truc tiep (co the da la Admin) -------------
 set "FW_ADD=0"
 netsh advfirewall firewall add rule name="LCOJ-Server-%PORT%" dir=in action=allow protocol=TCP localport=%PORT% profile=any description="LCOJ phong thi" >nul 2>&1
+if not errorlevel 1 set "FW_ADD=1"
+
+if "%FW_ADD%"=="1" goto :fw_xong
+
+REM --- Van chua duoc: tu xin quyen Admin MOT LAN, chi cho buoc nay ------
+echo.
+echo  [3b] Can quyen Admin mot lan de mo Firewall cho cong %PORT%.
+echo       Windows se hien hop thoai UAC - hay bam "Yes".
+>>"%STARTLOG%" echo [3b] Dang xin quyen Admin qua UAC (--fw-only) ...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Start-Process -FilePath '%~f0' -ArgumentList '--fw-only' -Verb RunAs -Wait -ErrorAction Stop } catch { exit 1 }" >nul 2>&1
+
+REM Kiem tra lai sau khi tien trinh elevated chay xong.
+netsh advfirewall firewall show rule name="LCOJ-Server-%PORT%" >nul 2>&1
 if not errorlevel 1 set "FW_ADD=1"
 
 :fw_xong
@@ -126,12 +165,14 @@ if "%FW_ADD%"=="1" set "FW_OK=1"
 
 if "%FW_OK%"=="1" goto :fw_bao_ok
 
-echo       [CANH BAO] Khong them duoc rule Firewall (can quyen Admin).
-echo                  Neu may hoc sinh KHONG ket noi duoc, hay:
+echo       [CANH BAO] Van chua mo duoc Firewall.
+echo                  May hoc sinh se KHONG ket noi duoc vao IP may thay.
+echo                  Cach xu ly:
 echo                    1. Chuot phai 1_MO_PHONG_THI.bat  -^>  Run as administrator
+echo                       (chi lan dau; cac lan sau khong can)
 echo                    2. Hoac mo tay: Windows Security - Firewall - Advanced
 echo                       settings - Inbound Rules - New Rule - Port - TCP %PORT%
->>"%STARTLOG%" echo [3b] Firewall rule LCOJ-Server-%PORT% : THAT BAI (khong co Admin)
+>>"%STARTLOG%" echo [3b] Firewall rule LCOJ-Server-%PORT% : THAT BAI (ke ca sau UAC)
 goto :fw_het
 
 :fw_bao_ok
@@ -315,12 +356,12 @@ start "" /MIN "%QEMU_EXE%" ^
     -smp 4 ^
     -m %RAM_MB% ^
     -drive "file=%IMAGE%,if=virtio,format=qcow2,cache=writeback" ^
-    -netdev user,id=net0,hostfwd=tcp::%PORT%-:80 ^
+    -netdev user,id=net0,hostfwd=tcp::%PORT%-:8080 ^
     -device virtio-net-pci,netdev=net0 ^
     -monitor tcp:127.0.0.1:%MONPORT%,server,nowait ^
     -display none ^
     -serial "file:%LOGFILE%" ^
-    -rtc base=localtime
+    -rtc base=utc,clock=host
 
 REM ---------------------------------------------------------------------
 REM  KHONG dung "if errorlevel 1": Windows tra ma loi la SO AM
@@ -455,3 +496,24 @@ echo   File chan doan: %STARTLOG%
 echo.
 pause
 exit /b %EXITCODE%
+
+REM ============================================================================
+REM  NHANH --fw-only (den day chi khi duoc goi qua UAC tu buoc [3b])
+REM
+REM  LUU Y: cd /d "%~dp0" PHAI co lai o day. UAC dua working directory ve
+REM  C:\Windows\System32; %~dp0 van dung nhung khong duoc tin.
+REM ============================================================================
+:fw_only
+cd /d "%~dp0"
+echo.
+echo  [3b] Dang mo Firewall cho cong 8080 (quyen Admin da co)...
+netsh advfirewall firewall delete rule name="LCOJ-Server-8080" >nul 2>&1
+netsh advfirewall firewall add rule name="LCOJ-Server-8080" dir=in action=allow protocol=TCP localport=8080 profile=any remoteip=LocalSubnet description="LCOJ phong thi" >nul 2>&1
+if errorlevel 1 (
+    echo  [LOI] netsh that bai.
+    timeout /t 3 >nul
+    exit /b 1
+)
+echo  [OK] Da mo cong 8080 cho mang LAN.
+timeout /t 2 >nul
+exit /b 0

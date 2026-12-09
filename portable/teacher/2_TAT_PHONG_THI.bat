@@ -37,25 +37,52 @@ echo  Gui tin hieu ACPI shutdown toi cong monitor %MONPORT%...
 echo.
 
 REM ---------------------------------------- tao script PowerShell gui lenh
+REM
+REM  SUA LAN 2026-12: thieu qmp_capabilities.
+REM
+REM  Giao thuc QMP (QEMU Monitor Protocol) la JSON tren tung dong. Sau khi
+REM  mo socket, QEMU gui banner {"QMP":{...}}. MOI lenh deu bi tu choi cho
+REM  den khi ta gui {"execute":"qmp_capabilities"}. Loi cu: gui thang
+REM  "system_powerdown" (khong phai JSON) nen QMP tra loi
+REM      {"error": {"class": "CommandNotFound"}}
+REM  va may ao KHONG BAO GIO tat -> phai doi 120s roi taskkill /F (mat du
+REM  lieu, lan sau boot phai recovery ext4/MariaDB -> cham va co the loi).
+REM
+REM  Dung Bounded TLS 1.2 + ASCII, gui tung lenh JSON, kiem tra phan hoi.
 if exist "%PS1%" del /Q "%PS1%" >nul 2>&1
 >"%PS1%" echo $ErrorActionPreference = 'Stop'
 >>"%PS1%" echo $client = $null
 >>"%PS1%" echo $writer = $null
+>>"%PS1%" echo $reader = $null
 >>"%PS1%" echo try {
 >>"%PS1%" echo     $client = New-Object System.Net.Sockets.TcpClient
 >>"%PS1%" echo     $client.Connect('127.0.0.1', %MONPORT%)
 >>"%PS1%" echo     $stream = $client.GetStream()
+>>"%PS1%" echo     $reader = New-Object System.IO.StreamReader($stream)
 >>"%PS1%" echo     $writer = New-Object System.IO.StreamWriter($stream)
 >>"%PS1%" echo     $writer.AutoFlush = $true
+>>"%PS1%" echo     Start-Sleep -Milliseconds 300
+>>"%PS1%" echo     $banner = $reader.ReadLine()
+>>"%PS1%" echo     Write-Host ('  QMP banner: ' + $banner)
+>>"%PS1%" echo     $writer.WriteLine('{"execute":"qmp_capabilities"}')
+>>"%PS1%" echo     Start-Sleep -Milliseconds 300
+>>"%PS1%" echo     $cap = $reader.ReadLine()
+>>"%PS1%" echo     Write-Host ('  QMP capabilities: ' + $cap)
+>>"%PS1%" echo     $writer.WriteLine('{"execute":"system_powerdown"}')
 >>"%PS1%" echo     Start-Sleep -Milliseconds 500
->>"%PS1%" echo     $writer.WriteLine('system_powerdown')
->>"%PS1%" echo     Start-Sleep -Milliseconds 800
->>"%PS1%" echo     Write-Host '  [OK] Da gui lenh system_powerdown.'
+>>"%PS1%" echo     $rsp = $reader.ReadLine()
+>>"%PS1%" echo     Write-Host ('  QMP powerdown: ' + $rsp)
+>>"%PS1%" echo     if ($rsp -and $rsp.Contains('"error"')) {
+>>"%PS1%" echo         Write-Host '  [LOI] QMP tu choi system_powerdown.'
+>>"%PS1%" echo         exit 1
+>>"%PS1%" echo     }
+>>"%PS1%" echo     Write-Host '  [OK] Da gui system_powerdown (ACPI).'
 >>"%PS1%" echo } catch {
 >>"%PS1%" echo     Write-Host ('  [LOI] ' + $_.Exception.Message)
 >>"%PS1%" echo     exit 1
 >>"%PS1%" echo } finally {
 >>"%PS1%" echo     if ($writer) { try { $writer.Close() } catch {} }
+>>"%PS1%" echo     if ($reader) { try { $reader.Close() } catch {} }
 >>"%PS1%" echo     if ($client) { try { $client.Close() } catch {} }
 >>"%PS1%" echo }
 >>"%PS1%" echo exit 0

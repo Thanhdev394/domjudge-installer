@@ -1293,6 +1293,68 @@ fi
 
 echo "[OK] nginx-conf-inner phuc vu o goc VA giu port (SERVER_NAME/PORT/HTTP_HOST)"
 
+# ---- 6.3c NGINX NGHE CONG 8080 (trung voi cong ngoai Windows) ----
+#
+# ⚠ DAY LA CACH SUA GOC RE CHO LOI "login redirect mat :8080".
+#
+# Truoc day image nghe cong 80, con QEMU forward 8080 -> 80. Moi URL TUYET
+# DOI ma Symfony/nginx sinh ra deu mang cong 80 (vi $server_port = 80):
+#     Location: http://localhost/          <- mat :8080
+# Trinh duyet tren Windows khong co gi nghe cong 80 -> ERR_CONNECTION_REFUSED.
+#
+# 6.3/6.3b da ghi de SERVER_NAME/SERVER_PORT/HTTP_HOST de bu lai. Nhung do
+# la va mot trieu chung, khong phai chua nguyen nhan: moi noi con doc
+# $server_port (nginx tu sinh Location, restapi.secret, ...) deu phai duoc
+# sua rieng.
+#
+# => CACH DON GIAN VA DUNG: cho nginx TRONG VM nghe DUNG cong 8080, va QEMU
+#    forward 8080 -> 8080 (khong con dich :80). Khi do:
+#      - $server_port = 8080  -> SERVER_PORT dung tu dau
+#      - Symfony sinh URL co :8080 ngay ca khi khong co bu nao
+#      - restapi.secret tro http://127.0.0.1:8080/api/ khop
+#    Khong con "port translation" nao de sai.
+echo "--- 6.3c nginx nghe cong 8080 (trung cong ngoai) ---"
+
+LCOJ_WEB_PORT=8080
+
+# (a) nginx-conf: doi listen 80 -> listen 8080, va tat redirect tuyet doi.
+if grep -qE '^[[:space:]]*listen[[:space:]]+80;' "$NGINX_CONF"; then
+    sed -i -E "s|^([[:space:]]*)listen[[:space:]]+80;|\\1listen ${LCOJ_WEB_PORT};|" "$NGINX_CONF"
+    echo "  [OK] listen 80 -> listen ${LCOJ_WEB_PORT}"
+else
+    echo "  [CANH BAO] khong tim thay 'listen 80;' trong $NGINX_CONF" >&2
+fi
+# listen [::]:80 -> [::]:8080 (neu co)
+if grep -qE '^[[:space:]]*listen[[:space:]]+\[::\]:80;' "$NGINX_CONF"; then
+    sed -i -E "s|^([[:space:]]*)listen[[:space:]]+\\[::\\]:80;|\\1listen [::]:${LCOJ_WEB_PORT};|" "$NGINX_CONF"
+    echo "  [OK] listen [::]:80 -> [::]:${LCOJ_WEB_PORT}"
+fi
+
+# absolute_redirect off: nginx KHONG tu bien Location thanh URL tuyet doi.
+# Voi absolute_redirect on (mac dinh), nginx dung $server_name/$server_port
+# de dung Location. Tat di thi nginx tra Location tuong doi (vd "/login"),
+# trinh duyet tu ghep voi host:port hien tai -> KHONG BAO GIO mat cong.
+# Day la lop bao ve thu hai, doc lap voi SERVER_PORT o tren.
+if ! grep -q 'absolute_redirect off;' "$NGINX_CONF"; then
+    # Chen ngay sau dong "server {" dau tien (cap server, truoc moi location).
+    sed -i '0,/^[[:space:]]*server[[:space:]]*{/s||&\n\tabsolute_redirect off;|' "$NGINX_CONF"
+fi
+if grep -q 'absolute_redirect off;' "$NGINX_CONF"; then
+    echo "  [OK] absolute_redirect off"
+else
+    echo "  [CANH BAO] khong chen duoc absolute_redirect off" >&2
+fi
+
+# (b) Kiem tra ket qua bang chinh file that
+LISTEN_LINE=$(grep -nE '^[[:space:]]*listen' "$NGINX_CONF" | head -3 | tr '\n' ' ')
+echo "  listen hien tai: ${LISTEN_LINE}"
+if grep -qE "^[[:space:]]*listen[[:space:]]+${LCOJ_WEB_PORT};" "$NGINX_CONF"; then
+    echo "  [OK] nginx-conf nghe ${LCOJ_WEB_PORT}"
+else
+    echo "LOI: nginx-conf KHONG nghe 8080 - QEMU forward 8080->8080 se that bai." >&2
+    exit 1
+fi
+
 # nginx-conf include nginx-conf-inner qua @domserver_etcdir@ - configure da
 # thay bang duong dan tuyet doi, kiem tra cho chac.
 if grep -q '@domserver_etcdir@' "$NGINX_CONF"; then
@@ -1481,7 +1543,7 @@ if [ -f "$RA_SECRET" ]; then
     echo "Truoc khi sua:"; cat "$RA_SECRET" 2>/dev/null || true
     awk 'BEGIN{FS="[ \t]+";OFS="\t"}
          /^[[:space:]]*#/ {print; next}
-         NF>=4 {print $1, "http://localhost/api/", $3, $4; next}
+         NF>=4 {print $1, "http://127.0.0.1:8080/api/", $3, $4; next}
          {print}' "$RA_SECRET" > "${RA_SECRET}.new"
     mv "${RA_SECRET}.new" "$RA_SECRET"
     chown root:domjudge "$RA_SECRET" 2>/dev/null || true
@@ -2310,6 +2372,122 @@ else
     echo "!!!   chroot         : /chroot/domjudge phai ton tai" >&2
 fi
 
+# ---- 8.4c DROP-IN: sua THU TU BOOT va TU KHOI PHUC ----
+#
+# ⚠ NGUYEN NHAN GOC CUA "Judgehost Critical" - DA CHUNG MINH BANG BOOT LOG
+#   THAT TREN MAY WINDOWS (qemu-console.log, run 2026-12-09 19:33):
+#
+#       [  OK  ] Finished create-cgroups.service ...
+#       [  OK  ] Started  domjudge-judgedaemon@0.service ...
+#       [  OK  ] Reached target domjudge-judgehost.target  <- DAEMON DA CHAY
+#       [  OK  ] Started  php8.2-fpm.service ...            <- SAU
+#                Starting nginx.service ...                 <- SAU NUA
+#       [  OK  ] Started  nginx.service ...
+#       [  OK  ] Started  mariadb.service ...
+#
+#   judgedaemon khoi dong va goi API khi nginx/php-fpm/mariadb CHUA san sang.
+#   No nhan loi ket noi, in "Cannot connect to DOMjudge API", roi THOAT.
+#   Template goc khong co Restart= -> no khong bao gio song lai. Tren trang
+#   /jury/judgehosts no van ton tai (da dang ky luc CI build) nhung polltime
+#   cu -> "Critical, last checked in 10:06:20 ago".
+#
+#   => Loi nay KHONG phai loi cgroup. create-cgroups chay THANH CONG (xem log
+#      tren). Gia thuyet "cgroup hong" da bi BAC BO bang bang chung.
+#
+# CACH SUA: drop-in override. KHONG tao unit moi cung ten (se xung dot hai
+# daemon cung chay slot -n 0). Drop-in la cach chuan cua systemd: no duoc
+# ghep vao unit goc, giu nguyen [Install]/WantedBy cua template.
+echo "--- 8.4c drop-in: After= + Restart=always cho judgedaemon ---"
+
+# Ten unit PHP-FPM: PHAI lay THAT tu he thong, khong doan.
+# Debian bookworm cai php8.2-fpm -> php8.2-fpm.service. Nhung image co the
+# doi phien ban PHP, nen lay dong dau tien khop glob.
+PHPFPM_UNIT=$(systemctl list-unit-files 'php*-fpm.service' --no-legend 2>/dev/null \
+    | awk '{print $1}' | head -1)
+if [ -z "$PHPFPM_UNIT" ]; then
+    # Du phong: doc tu pool config neu systemctl khong liet ke duoc (chroot).
+    for cand in /lib/systemd/system/php*-fpm.service /usr/lib/systemd/system/php*-fpm.service; do
+        [ -e "$cand" ] || continue
+        PHPFPM_UNIT=$(basename "$cand")
+        break
+    done
+fi
+if [ -z "$PHPFPM_UNIT" ]; then
+    echo "CANH BAO: khong xac dinh duoc unit php-fpm. Dung mac dinh php8.2-fpm.service." >&2
+    PHPFPM_UNIT='php8.2-fpm.service'
+fi
+echo "[OK] unit PHP-FPM: $PHPFPM_UNIT"
+
+JD_DROPIN_DIR='/etc/systemd/system/domjudge-judgedaemon@.service.d'
+mkdir -p "$JD_DROPIN_DIR"
+
+# ⚠ KHONG dung cu phap cu <?php?> - day la bash.
+# ⚠ KHONG de placeholder nao trong file: buoc kiem tra placeholder o 8.3
+#   bao loi neu con '@...@' tren dong co hieu luc.
+cat > "${JD_DROPIN_DIR}/override.conf" <<DROPIN_EOF
+[Unit]
+# Cho nginx/php-fpm/mariadb san sang TRUOC khi daemon goi API. Thieu dong
+# nay = daemon chet ngay sau boot (da chung minh bang qemu-console.log).
+After=network-online.target mariadb.service nginx.service ${PHPFPM_UNIT}
+Wants=network-online.target mariadb.service nginx.service ${PHPFPM_UNIT}
+# Khong gioi han so lan restart: neu API chua len, cu thu lai.
+StartLimitIntervalSec=0
+
+[Service]
+# Chan cung: doi den khi /login tra 200 roi moi chay daemon. Day la dieu
+# kien manh hon After= (After chi dam bao THU TU start, khong dam bao
+# nginx DA PHUC VU duoc). curl co san tren Debian (da cai o step 2).
+ExecStartPre=/bin/sh -c 'for i in \$(seq 1 120); do curl -fsS -o /dev/null http://127.0.0.1:8080/login && exit 0; sleep 1; done; exit 1'
+# Tu song lai sau moi lan chet (mat ket noi, bi kill, ...).
+Restart=always
+RestartSec=5
+DROPIN_EOF
+
+if [ ! -s "${JD_DROPIN_DIR}/override.conf" ]; then
+    echo "LOI: khong ghi duoc ${JD_DROPIN_DIR}/override.conf" >&2
+    exit 1
+fi
+echo "[OK] da ghi ${JD_DROPIN_DIR}/override.conf"
+sed 's/^/     /' "${JD_DROPIN_DIR}/override.conf"
+
+# Kiem tra: khong duoc con placeholder kieu @TEN@ tren dong co hieu luc.
+# (Comment duoc bo qua - xem 8.3.)
+DROPIN_BAD=$(grep -vE '^[[:space:]]*(#|$)' "${JD_DROPIN_DIR}/override.conf" \
+    | grep -nE '@[A-Za-z_]+@' || true)
+if [ -n "$DROPIN_BAD" ]; then
+    echo "LOI: override.conf con placeholder:" >&2
+    printf '%s\n' "$DROPIN_BAD" >&2
+    exit 1
+fi
+
+# systemd phai doc lai de thay drop-in. Khong bat buoc thanh cong (co the
+# fail trong chroot khong co systemd dang chay) -> chi canh bao.
+if systemctl daemon-reload; then
+    echo "[OK] systemctl daemon-reload sau khi them drop-in"
+else
+    echo "CANH BAO: daemon-reload that bai (chap nhan duoc trong chroot)." >&2
+fi
+
+# Xac minh systemd THAT SU thay cac gia tri nay. `systemctl show` doc tu
+# unit da ghep drop-in - day la kiem chung manh nhat co the lam luc build.
+JD_AFTER=$(systemctl show 'domjudge-judgedaemon@0.service' -p After --value 2>/dev/null || true)
+JD_RESTART=$(systemctl show 'domjudge-judgedaemon@0.service' -p Restart --value 2>/dev/null || true)
+echo "     After  : ${JD_AFTER}"
+echo "     Restart: ${JD_RESTART}"
+case "$JD_AFTER" in
+    *nginx.service*) echo "[OK] After co nginx.service" ;;
+    *) echo "CANH BAO: After KHONG co nginx.service (drop-in co the chua duoc nap)." >&2 ;;
+esac
+case "$JD_AFTER" in
+    *"$PHPFPM_UNIT"*) echo "[OK] After co ${PHPFPM_UNIT}" ;;
+    *) echo "CANH BAO: After KHONG co ${PHPFPM_UNIT}." >&2 ;;
+esac
+if [ "$JD_RESTART" = "always" ]; then
+    echo "[OK] Restart=always"
+else
+    echo "CANH BAO: Restart='${JD_RESTART}' (mong doi 'always')." >&2
+fi
+
 # ---- 8.5 cgroup v2: memory + swap accounting qua GRUB ----
 #
 # judgedaemon gioi han bo nho bai nop bang cgroup. Tren Debian 12 (cgroup v2)
@@ -2367,6 +2545,48 @@ fi
 if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
     echo "cgroup.controllers: $(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null)"
 fi
+
+# ---- 8.5b MUI GIO: Asia/Ho_Chi_Minh ----
+#
+# ⚠ DA CHUNG MINH BANG BOOT LOG THAT (qemu-console.log tren may Windows):
+#
+#     rtc_cmos 00:04: setting system clock to 2026-12-09T19:33:33 UTC
+#     ... systemd-journald: Time jumped backwards, rotating.
+#
+#   May that luc do la 19:33 gio Viet Nam (GMT+7), nhung dong ho CMOS bi
+#   doc la "19:33 UTC" -> guest di TRUOC 7 gio so voi thuc te. Hau qua:
+#     - Contest "demo" hien "contest over" du dang trong gio thi.
+#     - "lan cham cuoi 10:06:20 ago" sai hoan toan.
+#     - Journal bi "Time jumped backwards" -> kho doc log.
+#
+#   Cach sua gom HAI phan, PHAI lam ca hai:
+#     (1) QEMU: -rtc base=utc,clock=host  (xem 1_MO_PHONG_THI.bat)
+#     (2) Image: dat timezone Asia/Ho_Chi_Minh de gio HIEN THI dung, trong
+#         khi phan cung van chay theo UTC (dung chuan cho database).
+#
+#   Chi lam (2) ma khong lam (1) thi dong ho van sai 7 gio.
+echo "--- 8.5b mui gio Asia/Ho_Chi_Minh ---"
+if command -v timedatectl >/dev/null 2>&1; then
+    if timedatectl set-timezone Asia/Ho_Chi_Minh 2>/dev/null; then
+        echo "[OK] timedatectl set-timezone Asia/Ho_Chi_Minh"
+    else
+        echo "CANH BAO: timedatectl set-timezone that bai, thu ghi /etc/timezone" >&2
+        echo 'Asia/Ho_Chi_Minh' > /etc/timezone
+        ln -sfn /usr/share/zoneinfo/Asia/Ho_Chi_Minh /etc/localtime
+    fi
+else
+    # Trong chroot khong co systemd -> ghi truc tiep.
+    echo 'Asia/Ho_Chi_Minh' > /etc/timezone
+    ln -sfn /usr/share/zoneinfo/Asia/Ho_Chi_Minh /etc/localtime
+    echo "[OK] da ghi /etc/timezone + /etc/localtime"
+fi
+if [ -L /etc/localtime ] || [ -f /etc/timezone ]; then
+    echo "     /etc/timezone   : $(cat /etc/timezone 2>/dev/null)"
+    echo "     /etc/localtime  : $(readlink -f /etc/localtime 2>/dev/null)"
+fi
+# timedatectl co the bao "System clock synchronized: no" khi offline -
+# KHONG phai loi: dong ho lay tu host qua -rtc clock=host.
+
 
 
 # -----------------------------------------------------------------------------

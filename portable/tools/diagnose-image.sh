@@ -110,8 +110,13 @@ for i in $(seq 1 "$WAIT_MAX"); do
         tail -40 "$OUTDIR/qemu-console.log" || true
         exit 1
     fi
+    # ⚠ KHONG dung `curl ... || echo 000`: khi curl fail, no VAN in "000" ra
+    # stdout (nho -w '%{http_code}'), roi `|| echo 000` noi them mot "000"
+    # nua -> chuoi "000000" (da gap that trong run 48315608979).
+    # Dung bien rieng + kiem tra rong.
     CODE=$(curl -s -o /dev/null -m 3 -w '%{http_code}' \
-           "http://127.0.0.1:$HTTP_PORT/login" 2>/dev/null || echo 000)
+           "http://127.0.0.1:$HTTP_PORT/login" 2>/dev/null)
+    [ -z "$CODE" ] && CODE='000'
     if [ "$CODE" = "200" ]; then
         READY=1
         note "[OK] /login = 200 sau ${i}s"
@@ -145,9 +150,13 @@ log "3. LOI A: redirect co giu cong :8080 khong"
     echo "--- POST /login (Host: localhost:8080) -> Location? ---"
     # Mo phong dung form dang nhap: thieu field -> Symfony tra 302 ve /login
     # hoac 200 kem loi. Cai ta can la dong Location.
-    LOC=$(curl -si -m 10 -X POST -H 'Host: localhost:8080' \
+    POSTOUT=$(curl -si -m 10 -X POST -H 'Host: localhost:8080' \
         -d '_username=admin&_password=xxxxx&_csrf_token=bad' \
-        "http://127.0.0.1:$HTTP_PORT/login" 2>&1 | tr -d '\r' | grep -i '^location:' || true)
+        "http://127.0.0.1:$HTTP_PORT/login" 2>&1 | tr -d '\r')
+    echo "--- 20 dong dau response POST /login ---"
+    printf '%s\n' "$POSTOUT" | head -20
+    echo ""
+    LOC=$(printf '%s\n' "$POSTOUT" | grep -i '^location:' || true)
     if [ -z "$LOC" ]; then
         echo "(khong co header Location)"
     else
@@ -241,12 +250,19 @@ log "5. LOI B: judgehost / cgroup / restapi / chroot / dong ho"
     guest 'journalctl -b -u "domjudge-judgedaemon@0.service" --no-pager -n 60 2>&1 | tail -60'
 
     echo
-    echo "--- B2. restapi.secret (in ra, khong co mat khau thi khong chan doan duoc) ---"
-    guest 'ls -l /etc/domjudge/restapi.secret /opt/domjudge/judgehost/etc/restapi.secret 2>&1; echo "---"; cat /etc/domjudge/restapi.secret 2>&1; echo "---"; cat /opt/domjudge/judgehost/etc/restapi.secret 2>&1'
+    echo "--- B2. restapi.secret (CHE MAT KHAU - chi in user/URL/do dai) ---"
+    # Khong in mat khau ra log: log nay di vao artifact va release body.
+    # Nhung van phai biet DU LIEU CO KHOP khong -> in user + URL + do dai,
+    # roi o B2b thu dang nhap that de biet dung/sai.
+    guest 'for f in /etc/domjudge/restapi.secret /opt/domjudge/judgehost/etc/restapi.secret; do echo "=== $f ==="; ls -l "$f" 2>&1; if [ -r "$f" ]; then awk "!/^[[:space:]]*#/ && NF>=3 {printf \"  user=%s  url=%s  pass_len=%d\\n\", \$1, \$2, length(\$3)}" "$f"; else echo "  (khong doc duoc)"; fi; done'
 
     echo
-    echo "--- B2b. Trinh duyet API bang chinh secret trong file ---"
-    guest 'P=$(awk "/^[^#]/ {print \$3; exit}" /etc/domjudge/restapi.secret 2>/dev/null); U=$(awk "/^[^#]/ {print \$1; exit}" /etc/domjudge/restapi.secret 2>/dev/null); echo "user=$U pass_len=${#P}"; for base in "http://127.0.0.1/api" "http://127.0.0.1:8080/api"; do echo "  $base/user -> $(curl -s -o /dev/null -w "%{http_code}" -m 5 -u "$U:$P" "$base/user" 2>&1)"; done'
+    echo "--- B2b. Goi API bang chinh secret trong file (200 = khop, 401 = lech) ---"
+    guest 'P=$(awk "!/^[[:space:]]*#/ && NF>=3 {print \$3; exit}" /etc/domjudge/restapi.secret 2>/dev/null); U=$(awk "!/^[[:space:]]*#/ && NF>=3 {print \$1; exit}" /etc/domjudge/restapi.secret 2>/dev/null); echo "user=$U pass_len=${#P}"; for base in "http://127.0.0.1/api" "http://127.0.0.1:8080/api"; do C=$(curl -s -o /dev/null -w "%{http_code}" -m 5 -u "$U:$P" "$base/user" 2>/dev/null); echo "  $base/user -> ${C:-000}"; done'
+
+    echo
+    echo "--- B2c. User judgehost trong DB (khong in hash) ---"
+    guest 'mysql -N -B domjudge -e "SELECT username, LENGTH(password) AS pass_len FROM user WHERE username LIKE \"%judge%\";" 2>&1'
 
     echo
     echo "--- B3. chroot cham bai ---"
@@ -266,9 +282,14 @@ log "5. LOI B: judgehost / cgroup / restapi / chroot / dong ho"
     guest 'timeout 20 sudo -u domjudge /opt/domjudge/judgehost/bin/judgedaemon -n 0 2>&1 | tail -40'
 
     echo
-    echo "--- B7. dong ho guest vs host ---"
-    guest 'date -u +"%Y-%m-%dT%H:%M:%SZ"'
-    echo "host: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "--- B7. dong ho: guest vs host (UTC) ---"
+    guest 'date -u +"%Y-%m-%dT%H:%M:%SZ  <- guest (UTC)"'
+    echo "        $(date -u +%Y-%m-%dT%H:%M:%SZ)  <- host  (UTC)"
+    guest 'echo "--- gio dia phuong trong guest ---"; date +"%Y-%m-%dT%H:%M:%S%z"'
+    guest 'echo "--- timedatectl ---"; timedatectl 2>&1 | head -12'
+    guest 'echo "--- /etc/timezone ---"; cat /etc/timezone 2>&1; echo "--- /etc/localtime ---"; readlink -f /etc/localtime 2>&1'
+    echo "--- rtc_cmos / Time jumped (bang chung lech dong ho) ---"
+    guest 'journalctl -b --no-pager 2>/dev/null | grep -iE "setting system clock|Time jumped backwards" | head -5'
 
     echo
     echo "--- B8. hostname ---"
