@@ -128,11 +128,20 @@ for i in $(seq 1 "$WAIT_MAX"); do
     fi
 done
 
+# ⚠ KHONG exit khi /login khong len. Day chinh la tinh huong can chan doan
+# nhat: nginx co the khong nghe cong 8080, hoac bind vao 80 (image cu), hoac
+# php-fpm chet. Phai vao guest thu thap bang chung roi moi ket luan.
+# Truoc day dong `exit 1` o day lam mat toan bo muc 4-8 trong run 48319910689.
 if [ "$READY" -ne 1 ]; then
     note "[FAIL] Sau ${WAIT_MAX}s /login = '$CODE'"
-    tail -60 "$OUTDIR/qemu-console.log" || true
-    exit 1
+    note "  -> day la LUOI CHAN DOAN CHINH. Khong dung lai: van vao guest"
+    note "     de xem nginx nghe cong nao / php-fpm song hay khong."
+    echo "" >> "$OUTDIR/qemu-console.log"
+    echo "=== 40 dong cuoi console ===" >> "$OUTDIR/qemu-console.log"
 fi
+
+# Luon ghi lai console (ke ca khi khong boot duoc de doc loi).
+cp -f "$OUTDIR/qemu-console.log" "$OUTDIR/console-snapshot.log" 2>/dev/null || true
 
 # Doi them vai giay cho php-fpm/nginx on dinh sau khi tra 200 lan dau.
 sleep 5
@@ -140,6 +149,16 @@ sleep 5
 # -----------------------------------------------------------------------------
 # 3. LOI A - PORT :8080
 # -----------------------------------------------------------------------------
+guest() {
+    # Chay 1 lenh trong guest. Tra ve output hoac thong bao KHONG LAY DUOC.
+    local cmd="$1"
+    if [ "$SSH_OK" -ne 1 ]; then
+        echo "(KHONG LAY DUOC - khong co SSH)"
+        return 0
+    fi
+    ssh "${SSH_OPTS[@]}" root@127.0.0.1 "$cmd" 2>&1 || echo "(lenh tra ve khac 0)"
+}
+
 log "3. LOI A: redirect co giu cong :8080 khong"
 {
     echo "--- GET /login (Host: localhost:8080) ---"
@@ -169,6 +188,23 @@ log "3. LOI A: redirect co giu cong :8080 khong"
             echo "[FAIL] Location la URL TUYET DOI va MAT cong -> loi A tai hien"
         fi
     fi
+
+    echo
+    echo "--- guest NGHE cong nao? (nguyen nhan goc cua mat :8080) ---"
+    guest 'echo "[ss]"; ss -lntp 2>/dev/null | head -15; echo "[netstat]"; netstat -lntp 2>/dev/null | head -15'
+    echo "  -> Neu guest KHONG nghe 8080: image la ban CU (nginx listen 80)."
+    echo "     QEMU forward 8080->8080 se khong toi duoc gi -> HTTP=000."
+    echo "  -> Neu guest nghe 80 (khong phai 8080): dung la loi mat :8080."
+    echo "  -> Neu guest nghe 8080 ma van 000: loi bind/firewall trong guest."
+
+    echo
+    echo "--- nginx: bind vao dau? (doc cau hinh THAT, khong phai repo) ---"
+    guest 'grep -rnE "listen|absolute_redirect" /etc/domjudge/nginx-conf 2>&1 | head -10'
+    guest 'grep -rnE "fastcgi_param (SERVER_NAME|SERVER_PORT|HTTP_HOST)" /etc/domjudge/nginx-conf-inner 2>&1 | head -10'
+
+    echo
+    echo "--- php-fpm song khong? ---"
+    guest 'systemctl is-active php8.2-fpm 2>&1; systemctl status php8.2-fpm --no-pager 2>&1 | head -8'
 
     echo
     echo "--- GET / (Host: localhost:8080) -> Location? ---"
@@ -211,15 +247,6 @@ else
     note "  -> Buoc tiep: dung virt-cat (khong can boot) de doc file."
 fi
 
-guest() {
-    # Chay 1 lenh trong guest. Tra ve output hoac thong bao KHONG LAY DUOC.
-    local cmd="$1"
-    if [ "$SSH_OK" -ne 1 ]; then
-        echo "(KHONG LAY DUOC - khong co SSH)"
-        return 0
-    fi
-    ssh "${SSH_OPTS[@]}" root@127.0.0.1 "$cmd" 2>&1 || echo "(lenh tra ve khac 0)"
-}
 
 # -----------------------------------------------------------------------------
 # 5. LOI B - JUDGEHOST
