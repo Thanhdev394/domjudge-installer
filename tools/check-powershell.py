@@ -132,6 +132,9 @@ PS_AUTO = {
     "progresspreference", "warningpreference", "verbosepreference",
     "debugpreference", "informationpreference", "confirmpreference",
     "whatifpreference", "scriptname", "ofs",
+    # $PSScriptRoot / $PSCommandPath: thu muc & duong dan cua file .ps1 dang chay.
+    # PowerShell tu dien - KHONG phai bien chua khai bao.
+    "psscriptroot", "pscommandpath", "pseditor",
     # scope / drive
     "script", "global", "local", "private", "env", "function", "variable",
     # tham so cua Register-ObjectEvent: param($sender, $e) khai bao trong

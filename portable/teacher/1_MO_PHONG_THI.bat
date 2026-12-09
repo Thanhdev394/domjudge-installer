@@ -90,6 +90,58 @@ if not errorlevel 1 set "PORT_BUSY=1"
 if "%PORT_BUSY%"=="1" goto :loi_cong_biem
 
 REM ==========================================================================
+REM  3b. WINDOWS FIREWALL: MO CONG %PORT% CHO MANG LAN
+REM
+REM  Vi sao can: may giao vien thuong bat Windows Defender Firewall o che do
+REM  "Public" (mang truong hoc hay bi nhan la Public). Khi do moi ket noi
+REM  vao tu may hoc sinh deu bi CHAN, du QEMU dang listen.
+REM  Trieu chung: may giao vien vao http://localhost:%PORT%/ duoc, nhung hoc
+REM  sinh vao http://<IP>:%PORT%/ thi khong ket noi duoc.
+REM
+REM  netsh can quyen Admin. Script nay co the chay KHONG co Admin -> khi do
+REM  netsh that bai. TA KHONG DUOC CHAN GIAO VIEN: chi canh bao ro rang va
+REM  tiep tuc (fail-open).
+REM
+REM  LUU Y CU PHAP: KHONG duoc dung dau ^ noi dong BEN TRONG khoi ( ... ),
+REM  vi CMD xu ly dau ^ khac nhau o trong/ngoai khoi. De an toan, ta goi
+REM  netsh tren MOT dong va dung bien cho ket qua.
+REM ==========================================================================
+echo.
+echo  [3b] Cau hinh Windows Firewall cho cong %PORT% ...
+
+set "FW_EXIST=0"
+netsh advfirewall firewall show rule name="LCOJ-Server-%PORT%" >nul 2>&1
+if not errorlevel 1 set "FW_EXIST=1"
+
+if "%FW_EXIST%"=="1" goto :fw_xong
+
+set "FW_ADD=0"
+netsh advfirewall firewall add rule name="LCOJ-Server-%PORT%" dir=in action=allow protocol=TCP localport=%PORT% profile=any description="LCOJ phong thi" >nul 2>&1
+if not errorlevel 1 set "FW_ADD=1"
+
+:fw_xong
+set "FW_OK=0"
+if "%FW_EXIST%"=="1" set "FW_OK=1"
+if "%FW_ADD%"=="1" set "FW_OK=1"
+
+if "%FW_OK%"=="1" goto :fw_bao_ok
+
+echo       [CANH BAO] Khong them duoc rule Firewall (can quyen Admin).
+echo                  Neu may hoc sinh KHONG ket noi duoc, hay:
+echo                    1. Chuot phai 1_MO_PHONG_THI.bat  -^>  Run as administrator
+echo                    2. Hoac mo tay: Windows Security - Firewall - Advanced
+echo                       settings - Inbound Rules - New Rule - Port - TCP %PORT%
+>>"%STARTLOG%" echo [3b] Firewall rule LCOJ-Server-%PORT% : THAT BAI (khong co Admin)
+goto :fw_het
+
+:fw_bao_ok
+echo       [OK] Da mo cong %PORT% cho mang LAN.
+>>"%STARTLOG%" echo [3b] Firewall rule LCOJ-Server-%PORT% : OK
+
+:fw_het
+echo.
+
+REM ==========================================================================
 REM  4. CHON TANG TOC
 REM ==========================================================================
 set "ACCEL=tcg"

@@ -19,7 +19,11 @@ BOM = b"\xef\xbb\xbf"
 # (glob, bat buoc CRLF, bat buoc BOM, mo ta)
 RULES = [
     ("exam-client/*.bat",            True,  False, "batch"),
-    ("exam-client/*.ps1",            True,  False, "powershell"),
+    # PowerShell 5.1 tren Windows doc file .ps1 theo codepage he thong (thuong
+    # la Windows-1258 hoac 1252) neu KHONG co BOM. Chuoi tieng Viet co dau
+    # trong script se bi doc sai -> WinForms hien ky tu rac / dau hoi.
+    # BAT BUOC: UTF-8 + BOM (va van phai CRLF).
+    ("exam-client/*.ps1",            True,  True,  "powershell"),
     ("portable/teacher/*.bat",       True,  False, "batch"),
     ("portable/teacher/*.txt",       True,  True,  "huong dan (Notepad)"),
     ("exam-client/*.seb",            False, False, "plist SEB"),
@@ -27,6 +31,28 @@ RULES = [
     ("exam-client/*.zip",            False, False, "nhi phan"),  # bo qua
     ("portable/build-vm/*.sh",       False, False, "bash"),
 ]
+
+
+# Ky tu ngoai ASCII ma ta muon CAM trong .ps1 (emoji, pictograph).
+# Ly do: Windows PowerShell 5.1 + WinForms khong co glyph -> o vuong / loi font.
+_EMOJI_RANGES = [
+    (0x1F300, 0x1FAFF),   # emoji / symbol
+    (0x2600, 0x27BF),     # misc symbols + dingbats
+    (0xFE0F, 0xFE0F),     # variation selector-16
+    (0x2190, 0x21FF),     # arrows
+]
+
+
+def _has_emoji(text: str) -> list:
+    """Tra ve danh sach (vi tri, ky tu) cua ky tu emoji trong text."""
+    hits = []
+    for idx, ch in enumerate(text):
+        cp = ord(ch)
+        for lo, hi in _EMOJI_RANGES:
+            if lo <= cp <= hi:
+                hits.append((idx, ch))
+                break
+    return hits
 
 
 def check(path: str, want_crlf: bool, want_bom: bool, kind: str) -> list:
@@ -59,6 +85,32 @@ def check(path: str, want_crlf: bool, want_bom: bool, kind: str) -> list:
     # --- XML comment trong .seb
     if path.endswith(".seb") and b"<!--" in raw:
         problems.append("chua comment XML (SEB tu choi parse)")
+
+    # --- .ps1: CAM emoji / ky tu ngoai ASCII trong chuoi hien thi
+    #
+    # Windows PowerShell 5.1 + WinForms khong co glyph emoji -> hien o vuong
+    # hoac lam lech font ca thanh HUD. Yeu cau cua de bai: "TUYET DOI khong
+    # dung emoji/icon Unicode".
+    #
+    # Chi canh bao chu khong fail ca build, vi comment tieng Viet co dau van
+    # chap nhan duoc (no khong hien ra UI). Nhung neu emoji nam trong CHUOI
+    # (giua dau nhay) thi moi la loi that.
+    if path.endswith(".ps1"):
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = ""
+        # tim emoji trong cac chuoi nhay don
+        import re as _re
+        for m in _re.finditer(r"'([^'\n]*)'", text):
+            hits = _has_emoji(m.group(1))
+            if hits:
+                line_no = text[: m.start()].count("\n") + 1
+                chars = ", ".join(f"U+{ord(c):04X}" for _, c in hits[:3])
+                problems.append(
+                    f"dong {line_no}: chuoi chua emoji/ky tu Unicode ({chars}) "
+                    f"-> WinForms se hien o vuong"
+                )
 
     return problems
 

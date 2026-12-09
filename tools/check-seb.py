@@ -20,6 +20,9 @@ import plistlib
 import re
 import sys
 
+# Placeholder trong file .seb mau - lcoj-lockdown.ps1 thay the luc chay.
+PLACEHOLDER_STARTURL = "__LCOJ_STARTURL__"
+
 SUPERVISOR_PASSWORD = "lcoj2026"
 EXPECTED_HASH = hashlib.sha256(SUPERVISOR_PASSWORD.encode()).hexdigest()
 
@@ -73,9 +76,21 @@ def check(path: str) -> int:
             problems.append("hashedQuitPassword nen viet chu thuong")
 
     # --- 5. startURL
+    #
+    # File .seb dong goi la MOT KHUNG (template) - no khong the biet truoc IP
+    # cua tung phong thi. lcoj-lockdown.ps1 (New-ContestSebFile) sinh file
+    # .seb thuc o %TEMP%\lcoj_contest.seb bang cach thay placeholder
+    # __LCOJ_STARTURL__ bang http://<IP>:<Port>/ vua nhap.
+    #
+    # Vi vay: hoac la URL that, hoac la DUNG placeholder tren.
     url = data.get("startURL", "")
-    if not re.fullmatch(r"https?://[^\s/]+(:\d+)?(/.*)?", url or ""):
-        problems.append(f"startURL khong hop le: {url!r}")
+    if url == PLACEHOLDER_STARTURL:
+        pass  # template - hop le
+    elif not re.fullmatch(r"https?://[^\s/]+(:\d+)?(/.*)?", url or ""):
+        problems.append(
+            f"startURL khong hop le: {url!r} (phai la http(s)://host:port "
+            f"hoac placeholder {PLACEHOLDER_STARTURL})"
+        )
 
     # --- 6. createNewDesktop
     if data.get("createNewDesktop") is not True:
