@@ -56,12 +56,53 @@ echo "Cai key chan doan vao $IMAGE"
 # `--run-command` chay trong chroot cua virt-customize, KHONG phai he thong
 # dang boot - nen `systemctl enable` chi tao symlink, khong start duoc. Dung
 # `ssh-keygen -A` de sinh host key (thieu host key thi sshd khong khoi dong).
+# ⚠ set -e + --verbose: neu virt-customize that bai thi phai DUNG NGAY voi
+# ma loi khac 0. Truoc day no im lang that bai trong run 48315608979 lam
+# toan bo buoc chan doan bi bo qua ma khong ai biet.
+set -e
+RC=0
 virt-customize -a "$IMAGE" \
     --memsize 2048 \
+    --verbose \
     --ssh-inject "root:file:$PUBKEY" \
-    --run-command "ssh-keygen -A || true" \
-    --run-command "systemctl enable ssh 2>&1 || systemctl enable sshd 2>&1 || true" \
+    --run-command "ssh-keygen -A" \
+    --run-command "systemctl enable ssh || systemctl enable sshd" \
     --run-command "sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config" \
-    --no-logfile
+    --no-logfile || RC=$?
+
+if [ "$RC" -ne 0 ]; then
+    echo "LOI: virt-customize that bai (rc=$RC)." >&2
+    echo "     Khong cai duoc key chan doan -> khong the doc log trong guest." >&2
+    exit "$RC"
+fi
+
+# KIEM CHUNG: key PHAI nam trong image that su. Khong tin loi "thanh cong".
+# virt-cat doc file truc tiep tu image ma KHONG can boot.
+echo "--- Kiem chung key trong image ---"
+KEY_CHK=$(mktemp)
+if virt-cat -a "$IMAGE" /root/.ssh/authorized_keys > "$KEY_CHK" 2>/dev/null; then
+    if grep -qF "$(awk '{print $2}' "$PUBKEY")" "$KEY_CHK"; then
+        echo "[OK] authorized_keys co trong image, key khop"
+    else
+        echo "LOI: authorized_keys co ton tai nhung KHONG chua key cua ta." >&2
+        echo "     Noi dung (che bot):" >&2
+        cut -c1-40 "$KEY_CHK" >&2
+        rm -f "$KEY_CHK"
+        exit 1
+    fi
+else
+    echo "LOI: khong doc duoc /root/.ssh/authorized_keys trong image." >&2
+    echo "     --ssh-inject co the that bai im lang." >&2
+    rm -f "$KEY_CHK"
+    exit 1
+fi
+rm -f "$KEY_CHK"
+
+# Kiem chung sshd se duoc bat: phai co symlink trong multi-user.target.wants.
+if virt-ls -a "$IMAGE" /etc/systemd/system/multi-user.target.wants 2>/dev/null | grep -qx 'ssh.service'; then
+    echo "[OK] ssh.service da duoc enable (co symlink)"
+else
+    echo "CANH BAO: khong thay symlink ssh.service - guest co the khong mo SSH." >&2
+fi
 
 echo "[OK] da cai key + bat sshd (CHI cho chan doan)"
