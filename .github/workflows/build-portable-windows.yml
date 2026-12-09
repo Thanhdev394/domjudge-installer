@@ -707,6 +707,9 @@ jobs:
       #  mot cong duy nhat -> khong the "qua" bang cach goi ra ngoai.
       # ---------------------------------------------------------------------
       - name: Kiem thu smoke -snapshot (/login 200 + giu cong + check-in < 30s)
+        # TCG boot ~900s + 60s doi check-in + 30s do cong => can > 1000s.
+        # Khong duoc giam duoi 30 phut.
+        timeout-minutes: 35
         env:
           LIBGUESTFS_BACKEND: direct
         run: |
@@ -727,14 +730,17 @@ jobs:
           fi
 
           echo "=== [S1] Boot image bang -snapshot (KVM neu co, khong thi TCG) ==="
+          # TCG can ~900s de boot Debian 12 + nginx + php-fpm + mariadb tren
+          # runner 4 vCPU. Lan chay 48362486592 dat WAIT=300s va that bai o
+          # giay thu 2.5 cua console (moi toi network-pre.target) - day la
+          # thieu kien nhan, KHONG phai loi san pham. Luon cho du 1500s.
           ACCEL=(-accel tcg -cpu max)
-          WAIT_READY=900
+          WAIT_READY=1500
           if [ -w /dev/kvm ]; then
             ACCEL=(-enable-kvm -cpu host)
-            WAIT_READY=300
-            echo ">>> co /dev/kvm -> dung KVM"
+            echo ">>> co /dev/kvm -> dung KVM (boot nhanh)"
           else
-            echo ">>> khong co /dev/kvm -> dung TCG (cham hon, cho toi ${WAIT_READY}s)"
+            echo ">>> khong co /dev/kvm -> dung TCG (boot ~900s, cho toi ${WAIT_READY}s)"
           fi
 
           qemu-system-x86_64 \
@@ -764,7 +770,10 @@ jobs:
                    http://127.0.0.1:18080/login 2>/dev/null) || CODE=000
             [ -z "$CODE" ] && CODE=000
             if [ "$CODE" = "200" ]; then READY=1; break; fi
-            if [ $((_ % 30)) -eq 0 ]; then echo ">>>   ... ${_}s, HTTP=$CODE"; fi
+            if [ $((_ % 60)) -eq 0 ]; then
+              echo ">>>   ... ${_}s, HTTP=$CODE"
+              tail -1 "$CONSOLE" 2>/dev/null | tr -d '\r' | cut -c1-120 || true
+            fi
             sleep 1
           done
 
