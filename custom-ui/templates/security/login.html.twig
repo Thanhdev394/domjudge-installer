@@ -1,0 +1,125 @@
+{% extends "base.html.twig" %}
+
+{% block title %}Đăng nhập DOMjudge{% endblock %}
+
+{% block extrahead %}
+    <link rel="stylesheet" href="{{ asset('style_login.css') }}">
+{% endblock %}
+
+{% block messages %}{% endblock %}
+{% block body %}
+<main>
+    {% set hasaltmethods =
+        ("xheaders" in allowed_authmethods and auth_xheaders_present) or
+        ("ipaddress" in allowed_authmethods and auth_ipaddress_users|length > 0) %}
+    {% set showregular = not hasaltmethods or error %}
+
+    <div class="form-signin" id="loginform">
+        <img class="mb-4" src="{{ asset('images/DOMjudgelogo.svg') }}" alt="DOMjudge" width="72">
+        {% include 'partials/messages.html.twig' %}
+        {% if app.user is not null %}
+            {% set message = 'Bạn đang đăng nhập tự động với tài khoản ' ~ app.user.username ~ '.
+Dùng biểu mẫu bên dưới để đổi tài khoản.' %}
+            {% include 'partials/alert.html.twig' with {type: 'success'} %}
+        {% endif %}
+
+        <br class="clearfix">
+
+        {% if hasaltmethods %}
+            <div class="additional-logins me-2">
+                <a class="float-end text-muted" href="#" title="phương thức đăng nhập khác"
+                   onclick="collapse('.regularLoginform'); return false;" role="button">
+                    <i class="fas fa-user-ninja"></i>
+                </a>
+                {% if "xheaders" in allowed_authmethods and auth_xheaders_present %}
+                    <h1 class="h3 mb-3 fw-normal">Đăng nhập đã cấu hình sẵn</h1>
+                    <form action="{{ path('login') }}" method="post">
+                        <input type="hidden" name="_csrf_token"
+                               value="{{ csrf_token('authenticate') }}">
+                        <input type="hidden" name="_username" value="__INVALID__">
+                        <div class="login-content">
+                            <p>
+                                Bạn có thể đăng nhập bằng thông tin đã được quản trị viên
+                                cấu hình sẵn.
+                            </p>
+                        </div>
+                        <button class="mt-auto btn btn-lg btn-success w-100" type="submit"
+                                name="loginmethod" value="xheaders">
+                            Đăng nhập bằng tài khoản máy tính
+                        </button>
+                    </form>
+                    <script>
+                        $(function () {
+                            $('button[name=loginmethod]').focus();
+                        });
+                    </script>
+                {% endif %}
+
+                {% if "ipaddress" in allowed_authmethods and auth_ipaddress_users|length > 0 %}
+                    <h1 class="h3 mb-3 fw-normal">Đăng nhập theo địa chỉ IP</h1>
+                    <form action="{{ path('login') }}" method="post">
+                        <input type="hidden" name="_csrf_token"
+                               value="{{ csrf_token('authenticate') }}">
+                        <input type="hidden" name="loginmethod" value="ipaddress">
+                        <div class="login-content">
+                            <p>
+                                Bạn có thể đăng nhập tự động vào tài khoản dựa trên địa chỉ IP.
+                                {% if auth_ipaddress_users == 1 %}Các tài khoản gắn với IP của bạn được liệt kê bên dưới.
+                                {% else %}Tài khoản gắn với IP của bạn được liệt kê bên dưới.{% endif %}
+                            </p>
+                        </div>
+
+                        {% for u in auth_ipaddress_users %}
+                            <button class="btn btn-lg btn-success w-100" type="submit"
+                                    name="_username" value="{{ u.username }}">
+                                Đăng nhập với {{ u.username }}
+                            </button>
+                        {% endfor %}
+                    </form>
+                    <script>
+                        $(function () {
+                            $('button[name=_username]:first').focus();
+                        });
+                    </script>
+                {% endif %}
+            </div>
+
+            <div class="vertical-line regularLoginform{% if not showregular %} d-none{% endif %}"></div>
+        {% endif %}
+
+        <div class="main-login ms-2 regularLoginform {% if not showregular %} d-none{% endif %}">
+            <h1 class="h3 mb-3 fw-normal">Vui lòng đăng nhập</h1>
+            <form action="{{ path('login') }}" method="post">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token('authenticate') }}">
+                <div class="login-content">
+                    {% if error %}
+                        <div class="alert alert-danger">{{ error.messageKey }}</div>
+                    {% endif %}
+
+                    <div class="form-floating">
+                        <input type="text" id="username" name="_username" class="form-control"
+                               placeholder="Tên đăng nhập" required autofocus>
+                        <label for="username">Tên đăng nhập</label>
+                    </div>
+                    <div class="form-floating">
+                        <input type="password" id="inputPassword" name="_password"
+                               class="form-control" spellcheck="false"
+                               placeholder="Mật khẩu" required autocomplete="current-password">
+                        <label for="inputPassword">Mật khẩu</label>
+                    </div>
+                </div>
+                <button class="btn btn-lg btn-primary w-100" type="submit">Đăng nhập</button>
+                {% if allow_registration %}
+                    <div class="mt-3">
+                        Chưa có tài khoản?<br/>
+                        <a href="{{ path('register') }}">Đăng ký ngay</a>.
+                    </div>
+                {% endif %}
+            </form>
+        </div>
+
+        <p class="mt-5 mb-3 small text-muted" id="dj_version">DOMjudge {{ DOMJUDGE_VERSION }}</p>
+    </div>
+</main>
+
+{% endblock %}

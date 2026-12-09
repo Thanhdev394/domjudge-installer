@@ -107,6 +107,82 @@ if [ -d "${PAYLOAD}/custom-ui/public" ]; then
         rm -rf "${WEBAPP_DIR}/templates/lcoj" 2>/dev/null || true
         chown -R www-data:www-data "${WEBAPP_DIR}/templates" 2>/dev/null || true
 
+        # ---- NHUNG THAT lcoj-theme.css vao style_jury.css ----
+        #
+        # ⚠ TRUOC DAY: file duoc COPY vao /public/css/custom/lcoj-theme.css
+        #   nhung KHONG template nao nhung no -> FILE CHET, khong tac dung.
+        #
+        # base.html.twig chi nhung style_jury.css (dong 17 cua
+        # jury/base.html.twig). Cach AN TOAN NHAT: them @import vao CUOI
+        # style_jury.css, khong phai override them template nao.
+        #
+        # @import phai nam o DAU file CSS theo chuan, nhung trinh duyet hien
+        # dai van chap nhan neu nam cuoi. De chac chan, ta chen vao dau.
+        STYLE_JURY="${PUBLIC_DIR}/css/style_jury.css"
+        THEME_CSS="${PUBLIC_DIR}/css/custom/lcoj-theme.css"
+        if [ -f "$STYLE_JURY" ] && [ -f "$THEME_CSS" ]; then
+            # Chi chen mot lan (idempotent)
+            if ! grep -q 'lcoj-theme.css' "$STYLE_JURY" 2>/dev/null; then
+                { echo '@import url("custom/lcoj-theme.css");'; cat "$STYLE_JURY"; } \
+                    > "${STYLE_JURY}.new" && mv -f "${STYLE_JURY}.new" "$STYLE_JURY"
+                echo "  [OK] da nhung lcoj-theme.css vao style_jury.css"
+            else
+                echo "  [OK] style_jury.css da nhung lcoj-theme.css"
+            fi
+            # XAC MINH: file phai thuc su chua @import
+            if grep -q 'lcoj-theme.css' "$STYLE_JURY"; then
+                echo "  [OK] xac minh: @import co trong style_jury.css"
+            else
+                echo "LOI: khong chen duoc @import vao style_jury.css" >&2
+                exit 1
+            fi
+        else
+            echo "  [CANH BAO] khong thay style_jury.css hoac lcoj-theme.css - bo qua theme" >&2
+        fi
+
+        # ---- VIET HOA TEN COT BANG trong PHP controller ----
+        #
+        # ⚠ TEN COT khong nam trong Twig! Chung nam trong cac Controller PHP:
+        #     JudgehostController.php: 'hostname'=>'hostname', 'enabled'=>'enabled'...
+        # Twig chi render gia tri $table_fields. Vi vay sua Twig KHONG du -
+        # phai sua PHP. Day la ly do v24 van thay cot tieng Anh.
+        PHPDIR="${WEBAPP_DIR}/src/Controller/Jury"
+        JH_CTRL="${PHPDIR}/JudgehostController.php"
+        if [ -f "$JH_CTRL" ]; then
+            cp -f "$JH_CTRL" "${JH_CTRL}.lcoj-orig" 2>/dev/null || true
+            N_PHP=$(python3 - "$JH_CTRL" <<'PYEOF_PHP'
+import sys, io
+p = sys.argv[1]
+src = io.open(p, encoding='utf-8').read()
+# Chi thay TIEU DE COT, khong dung vao logic
+pairs = [
+    ("'hostname' => ['title' => 'hostname']",  "'hostname' => ['title' => 'Ten may']"),
+    ("'enabled' => ['title' => 'enabled']",    "'enabled' => ['title' => 'Bat']"),
+    ("'status' => ['title' => 'status']",      "'status' => ['title' => 'Trang thai']"),
+    ("'last_judgingid' => ['title' => 'last judging']",
+     "'last_judgingid' => ['title' => 'Lan cham cuoi']"),
+    ("'load' => ['title' => 'load (5m/15m/1h/5h)']",
+     "'load' => ['title' => 'Tai (5m/15m/1h/5h)']"),
+]
+n = 0
+for a, b in pairs:
+    if a in src:
+        n += src.count(a)
+        src = src.replace(a, b)
+io.open(p, 'w', encoding='utf-8').write(src)
+sys.stdout.write(str(n))
+PYEOF_PHP
+)
+            echo "  [PHP] da doi ${N_PHP} tieu de cot trong JudgehostController.php"
+            if [ "${N_PHP:-0}" -eq 0 ]; then
+                # Khong doi duoc -> bao ro, nhung KHONG fail ca build
+                # (chi la nhan tieng Anh, khong lam hong chuc nang)
+                echo "  [CANH BAO] khong doi duoc tieu de cot nao - kiem tra lai version DOMjudge" >&2
+            fi
+        else
+            echo "  [CANH BAO] khong thay JudgehostController.php" >&2
+        fi
+
         # ---- XAC MINH THAT: template phai nam dung cho Twig tim thay ----
         #
         # BAI HOC BAN 24: ban 24 copy menu.html.twig vao
