@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 ================================================================================
   LCOJ - KHOI PHUC KHAN CAP (2_THOAT_PHONG_THI)
@@ -117,8 +117,37 @@ try {
     Write-Host ('       [CANH BAO] ' + $_.Exception.Message) -ForegroundColor DarkYellow
 }
 
+# --- 1b. Go bo firewall rule do 1_MO_PHONG_THI.bat da them --------------------
+#
+# 1_MO_PHONG_THI.bat (may giao vien) mo inbound TCP cho cong thi va dat ten
+# quy tac LCOJ-Server-<port>. Neu may client cung chay 1_MO... (thi het nhan)
+# thi rule nay nam lai. Go sach o day.
+Write-Step '1b/5  Go firewall rule LCOJ-Server-* ...'
+$fwRemoved = 0
+try {
+    $fwOut = & netsh advfirewall firewall show rule name=all 2>$null | Out-String
+    $names = [regex]::Matches($fwOut, 'LCOJ-Server-(\d+)') |
+             ForEach-Object { $_.Value } | Select-Object -Unique
+    foreach ($rn in $names) {
+        try {
+            & netsh advfirewall firewall delete rule name="$rn" | Out-Null
+            $fwRemoved++
+            Write-LogLine ('Da xoa firewall rule: ' + $rn)
+        } catch {
+            Write-Host ('       [CANH BAO] Khong xoa duoc rule ' + $rn) -ForegroundColor DarkYellow
+        }
+    }
+    if ($fwRemoved -gt 0) {
+        Write-Step ('     [OK] Da go ' + $fwRemoved + ' firewall rule') 'Green'
+    } else {
+        Write-Step '     [OK] Khong co firewall rule nao can go' 'Green'
+    }
+} catch {
+    Write-Host ('       [CANH BAO] Khong doc duoc firewall: ' + $_.Exception.Message) -ForegroundColor DarkYellow
+}
+
 # --- 2. Dong trinh duyet Kiosk con sot ---------------------------------------
-Write-Step '2/5  Dong trinh duyet Kiosk con sot lai...'
+Write-Step '2/6  Dong trinh duyet Kiosk con sot lai...'
 $browserNames = @('msedge', 'chrome', 'coccoc', 'firefox', 'brave', 'opera', 'vivaldi', 'operagx', 'launcher')
 $closed = 0
 foreach ($name in $browserNames) {
@@ -148,7 +177,7 @@ foreach ($name in @('devcpp', 'codeblocks', 'cb_console_runner')) {
 Write-Step ('     [OK] Da dong ' + $ideClosed + ' tien trinh IDE') 'Green'
 
 # --- 4. Xoa profile tam + clipboard ------------------------------------------
-Write-Step '4/5  Xoa profile tam cua trinh duyet thi + clipboard...'
+Write-Step '4/6  Xoa profile tam cua trinh duyet thi + clipboard...'
 foreach ($p in @($kioskProfile, $ffProfile)) {
     if ($p -and (Test-Path -LiteralPath $p)) {
         try {

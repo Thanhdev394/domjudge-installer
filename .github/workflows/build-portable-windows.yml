@@ -233,6 +233,13 @@ jobs:
             "$PYTHON_VENV" tools/check-powershell.py "$f"
           done
 
+      - name: Kiem tra can bang ngoac / here-string PowerShell
+        run: |
+          set -euo pipefail
+          # tree-sitter chi bat loi cu phap CUC BO. Script nay bat loi "quen
+          # dong ngoac" o muc TOAN FILE - loai loi hay gap khi splice code.
+          /usr/bin/python3 tools/check-balance.py exam-client/*.ps1
+
       - name: Kiem tra cu phap Batch (caret cuoi dong)
         run: |
           /usr/bin/python3 tools/check-batch.py exam-client/*.bat portable/teacher/*.bat

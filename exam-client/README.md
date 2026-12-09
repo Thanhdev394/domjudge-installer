@@ -108,13 +108,20 @@ thường**, không phải lỗi code:
 
 `LCOJ-Contest.seb` dành cho trường đã cài Safe Exam Browser bản Windows.
 
+**Đây là file MẪU, không phải file dùng trực tiếp.** `startURL` chứa
+placeholder `__LCOJ_STARTURL__`. `lcoj-lockdown.ps1` sinh file `.seb` thật ở
+`%TEMP%\lcoj_contest.seb` khi học sinh nhập địa chỉ máy chủ: nó thay
+placeholder bằng `http://<IP>:<Cổng>/` đúng như đã nhập và thêm
+`URLFilterRules` cho đúng `IP:Cổng` đó. **Đừng sửa `startURL` bằng tay** —
+mỗi phòng thi một IP khác nhau.
+
 | Khóa | Giá trị |
 | --- | --- |
-| `startURL` | `http://192.168.1.100:8080` |
+| `startURL` | `__LCOJ_STARTURL__` (placeholder, script thay lúc chạy) |
 | `hashedQuitPassword` | `a5c71158e104d55034c9cf9b0f5b7099533386e03fae8bed796de07670ace907` (SHA-256 của `lcoj2026`) |
 | `createNewDesktop` | `<true/>` |
-| `URLFilterEnable` | `<true/>`, chỉ cho `192.168.*` và `10.*` |
-| `permittedProcesses` | `devcpp.exe`, `codeblocks.exe` |
+| `URLFilterEnable` | `<true/>`, cho `192.168.*`, `10.*`, `172.16.*`, `localhost`, `127.0.0.1` + `IP:Cổng` thực tế |
+| `permittedProcesses` | 20 mục: Code::Blocks, Dev-C++, VS Code, CLion, Sublime, Geany, Notepad++, Lazarus, FPC, PyCharm + `g++.exe`, `gcc.exe`, `gdb.exe`, `mingw32-make.exe`, `cmake.exe`, `python.exe`, `java.exe`, `javac.exe`, `fpc.exe`, `conhost.exe` |
 | `allowUserToChooseApp` | `<true/>` |
 
 Lưu ý:
@@ -126,7 +133,10 @@ Lưu ý:
 * Mở `.seb` từ **desktop mặc định**, đừng mở từ trong Edge Kiosk của
   `lcoj-lockdown.ps1`: `createNewDesktop` sẽ tạo thêm một desktop riêng của SEB
   và chồng lên cơ chế khóa của script.
-* Đổi IP trong `startURL` cho đúng phòng máy trước khi dùng.
+* Nếu muốn dùng `.seb` cho một phòng cố định mà không qua
+  `lcoj-lockdown.ps1`, hãy thay `__LCOJ_STARTURL__` bằng
+  `http://<IP>:<Cổng>` (không có dấu `/` cuối) và thêm
+  `<string><IP>:<Cổng></string>` vào `URLFilterRules`.
 
 ## Yêu cầu hệ thống máy học sinh
 
@@ -134,6 +144,6 @@ Lưu ý:
 | --- | --- |
 | Windows 10 hoặc 11 (64-bit) | Windows PowerShell 5.1 có sẵn |
 | Microsoft Edge | Có sẵn trên mọi bản Windows 10/11 |
-| Dev-C++ hoặc Code::Blocks | Phải cài **trước**, ở `Program Files`, `Program Files (x86)`, `C:\` hoặc `D:\` |
+| **Một** IDE lập trình | Phải cài **trước**. Hỗ trợ: Code::Blocks, Dev-C++, VS Code, CLion, Sublime Text, Geany, Notepad++, Lazarus, Free Pascal IDE, PyCharm. Không có IDE nào thì **vẫn vào thi được** (chỉ thiếu công cụ soạn code) |
 | Tài khoản User thường | **Không** cần Admin, **không** cần cài đặt gì |
 | Mạng LAN tới máy thầy | Cùng dải IP, cổng `8080` mở |

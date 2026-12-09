@@ -1213,7 +1213,85 @@ if [ "$NEW_COUNT" -ne "$SERVER_NAME_COUNT" ]; then
     exit 1
 fi
 echo "  [OK] SERVER_NAME dung \$lcoj_server_name (giu ca port), ${NEW_COUNT} cho"
-echo "[OK] nginx-conf-inner phuc vu o goc VA giu port"
+
+# ---- 6.3b SERVER_PORT + HTTP_HOST: day moi la thu THAT SU quyet dinh ----
+#
+# ⚠ SERVER_NAME mot minh KHONG DU. Symfony (HttpFoundation) dung
+#   $request->getPort() de tao URL TUYET DOI khi redirect. Gia tri do lay tu
+#   bien CGI SERVER_PORT, KHONG PHAI tu SERVER_NAME.
+#
+#   Thu tu:  include fastcgi_params;   <- DAT truoc
+#            fastcgi_param SERVER_NAME $host;   <- ghi de sau
+#
+#   File /etc/nginx/fastcgi_params cua Debian co:
+#       fastcgi_param SERVER_PORT  $server_port;
+#   $server_port = cong THUC TE nginx dang nghe = 80 (QEMU forward
+#   8080 -> 80). Nen Symfony thay port 80 -> redirect ve
+#   http://localhost/  -> trinh duyet tren Windows khong co gi lang nghe
+#   o cong 80 -> ERR_CONNECTION_REFUSED.
+#
+#   => PHAI ghi de CA BA: HTTP_HOST, SERVER_NAME, SERVER_PORT.
+#      - HTTP_HOST   = header Host nguyen van (co port)
+#      - SERVER_NAME = host khong port
+#      - SERVER_PORT = port tach tu Host header
+#
+#   Ta khong dung `map` vi map chi duoc khai bao o cap `http`, con
+#   nginx-conf-inner la manh duoc include BEN TRONG `server { }` (xem
+#   etc/nginx-conf.in). Dat map trong server{} la SAI CU PHAP -> nginx
+#   khong khoi dong duoc. Vi vay tach port bang regex ngay trong server{}:
+#
+#       set $lcoj_server_port $server_port;            # mac dinh 80
+#       if ($http_host ~*:([0-9]+)$) {
+#           set $lcoj_server_port $1;                  # co port -> lay port
+#       }
+#
+#   `if` trong nginx chi duoc dung de GAN BIEN (dung nhu tai lieu nginx
+#   khuyen nghi: "if is evil... except when used with set").
+echo "--- 6.3b SERVER_PORT / HTTP_HOST ---"
+
+# 1) Bien tach port, khai bao ngay sau khoi bien server_name vua chen.
+if ! grep -q 'set \$lcoj_server_port' "$NGINX_INNER"; then
+    sed -i 's|^set \$lcoj_server_name \$http_host;|set \$lcoj_server_name \$http_host;\nset \$lcoj_server_port \$server_port;\nif (\$http_host ~\*:([0-9]+)\$) { set \$lcoj_server_port \$1; }|' \
+        "$NGINX_INNER"
+fi
+if ! grep -q 'set \$lcoj_server_port' "$NGINX_INNER"; then
+    echo "LOI: khong chen duoc bien \$lcoj_server_port vao $NGINX_INNER" >&2
+    grep -n 'lcoj_server_name\|prefix' "$NGINX_INNER" >&2 || true
+    exit 1
+fi
+echo "  [OK] da khai bao \$lcoj_server_port (uu tien port trong Host header)"
+
+# 2) Ghi de SERVER_PORT + HTTP_HOST trong CA HAI khoi fastcgi (@domjudgeFront
+#    va @domjudgeFrontApi). Chen ngay sau dong SERVER_NAME da sua o 6.3.
+if ! grep -q 'fastcgi_param SERVER_PORT \$lcoj_server_port;' "$NGINX_INNER"; then
+    sed -i 's|^\([[:space:]]*\)fastcgi_param SERVER_NAME \$lcoj_server_name;|\1fastcgi_param SERVER_NAME \$lcoj_server_name;\n\1fastcgi_param HTTP_HOST $lcoj_server_name;\n\1fastcgi_param SERVER_PORT $lcoj_server_port;|' \
+        "$NGINX_INNER"
+fi
+
+# 3) Xac minh: so lan xuat hien phai bang so khoi fastcgi (2).
+PORT_COUNT=$(grep -c 'fastcgi_param SERVER_PORT \$lcoj_server_port;' "$NGINX_INNER" || true)
+HOST_COUNT=$(grep -c 'fastcgi_param HTTP_HOST \$lcoj_server_name;' "$NGINX_INNER" || true)
+if [ "$PORT_COUNT" -ne "$SERVER_NAME_COUNT" ] || [ "$HOST_COUNT" -ne "$SERVER_NAME_COUNT" ]; then
+    echo "LOI: SERVER_PORT=$PORT_COUNT, HTTP_HOST=$HOST_COUNT, can $SERVER_NAME_COUNT moi thu." >&2
+    grep -nE 'fastcgi_param (SERVER_NAME|SERVER_PORT|HTTP_HOST)' "$NGINX_INNER" >&2 || true
+    exit 1
+fi
+echo "  [OK] SERVER_PORT + HTTP_HOST da ghi de o ${PORT_COUNT} khoi fastcgi"
+
+# 4) port_in_redirect off: nginx tu chen port vao Location khi redirect
+#    (vd them '/' sau location). Voi $server_port=80, nginx co the sinh
+#    Location: http://host:80/ -> vo dung tren may Windows. Tat di.
+if ! grep -q 'port_in_redirect off;' "$NGINX_INNER"; then
+    # Chen ngay sau dong "set $prefix ..." (cap server, truoc moi location).
+    sed -i '0,/^set \$prefix /s||port_in_redirect off;\n&|' "$NGINX_INNER"
+fi
+if grep -q 'port_in_redirect off;' "$NGINX_INNER"; then
+    echo "  [OK] port_in_redirect off"
+else
+    echo "  [CANH BAO] khong chen duoc port_in_redirect off (khong nghiem trong)" >&2
+fi
+
+echo "[OK] nginx-conf-inner phuc vu o goc VA giu port (SERVER_NAME/PORT/HTTP_HOST)"
 
 # nginx-conf include nginx-conf-inner qua @domserver_etcdir@ - configure da
 # thay bang duong dan tuyet doi, kiem tra cho chac.
