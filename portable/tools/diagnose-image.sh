@@ -354,6 +354,26 @@ log "6. nginx: cau hinh THAT trong image (dung cho loi A)"
     guest 'ss -lntp 2>/dev/null | grep -E ":80 |:8080 " 2>&1 || netstat -lntp 2>/dev/null | grep -E ":80 |:8080 "'
 
     echo
+    echo "--- nginx -t: cau hinh co HOP LE khong? ---"
+    guest 'nginx -t 2>&1 | head -20'
+
+    echo
+    echo "--- nginx.service: TAI SAO failed? ---"
+    guest 'systemctl is-active nginx 2>&1; systemctl status nginx --no-pager 2>&1 | head -20'
+
+    echo
+    echo "--- journal nginx (30 dong cuoi) ---"
+    guest 'journalctl -b -u nginx --no-pager 2>&1 | tail -30'
+
+    echo
+    echo "--- nginx error.log ---"
+    guest 'tail -30 /var/log/nginx/error.log 2>&1'
+
+    echo
+    echo "--- file socket/pid nginx co ton tai? ---"
+    guest 'ls -l /run/nginx.pid /var/run/nginx.pid 2>&1; ls -ld /var/lib/nginx /var/lib/nginx/body 2>&1'
+
+    echo
     echo "--- DEFAULT_URI / .env.local / trusted proxies ---"
     guest 'grep -rnE "DEFAULT_URI|default_uri|TRUSTED|trusted_prox" /usr/share/domjudge/webapp/.env* /usr/share/domjudge/webapp/config/ 2>&1 | head -20'
 
