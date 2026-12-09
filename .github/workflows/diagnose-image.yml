@@ -1,0 +1,249 @@
+# =============================================================================
+#  LCOJ - CHAN DOAN MOT IMAGE DA PHAT HANH
+# =============================================================================
+#
+#  Muc dich: KHONG build gi ca. Tai mot release da co, cai key chan doan vao
+#  mot BAN SAO, boot bang QEMU that, chay portable/tools/diagnose-image.sh,
+#  va day toan bo log len de doc.
+#
+#  Day la buoc "chan doan bang bang chung" truoc khi sua: ta can thay
+#  /proc/cmdline, journalctl, restapi.secret THAT trong image, chu khong
+#  phai doan tu ma nguon.
+#
+#  Kich hoat: thu cong (Actions > "diagnose image" > Run workflow)
+# =============================================================================
+name: diagnose image
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release chua image can chan doan'
+        required: true
+        default: 'lcoj-portable-27'
+        type: string
+      asset_name:
+        description: 'Ten asset .qcow2 trong release (rong = tu tim)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lcoj-diagnose-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  ASSET_NAME: ${{ inputs.asset_name }}
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Thong tin moi truong
+        run: |
+          set -euo pipefail
+          echo "Release    : $RELEASE_TAG"
+          echo "Asset      : ${ASSET_NAME:-(tu tim)}"
+          uname -a
+          nproc
+          free -h
+          df -h /
+
+      - name: Kiem tra cu phap script chan doan
+        run: |
+          set -euo pipefail
+          bash -n portable/tools/diagnose-image.sh
+          bash -n portable/tools/install-daemon-key.sh
+          echo "[PASS] bash -n"
+
+      - name: Cai QEMU + ssh client
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-system-x86 qemu-utils openssh-client curl
+          qemu-system-x86_64 --version
+          echo "--- KVM ---"
+          ls -l /dev/kvm 2>/dev/null || echo "(khong co /dev/kvm -> dung TCG)"
+
+      - name: Tai image tu release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p staging
+          cd staging
+
+          # Tim asset nao la .qcow2 (co the nam trong zip hoac roi)
+          if [ -n "${ASSET_NAME}" ]; then
+            TARGET="$ASSET_NAME"
+          else
+            TARGET=$(gh release view "$RELEASE_TAG" --json assets \
+              -q '.assets[] | select(.name | test("qcow2")) | .name' | head -1)
+          fi
+
+          if [ -z "$TARGET" ]; then
+            echo "Khong co asset .qcow2 roi le - thu tai zip va giai nen"
+            ZIP=$(gh release view "$RELEASE_TAG" --json assets \
+              -q '.assets[] | select(.name | test("zip$")) | .name' | head -1)
+            echo "Zip: $ZIP"
+            gh release download "$RELEASE_TAG" -p "$ZIP" --clobber
+            unzip -o -q "$ZIP" '*.qcow2' -d . 2>/dev/null || unzip -o -q "$ZIP" -d .
+          else
+            echo "Tai asset: $TARGET"
+            gh release download "$RELEASE_TAG" -p "$TARGET" --clobber
+          fi
+
+          echo "--- Thu muc staging ---"
+          ls -lh .
+          find . -maxdepth 3 -name '*.qcow2' -print
+
+      - name: Xac dinh file .qcow2
+        id: img
+        run: |
+          set -euo pipefail
+          IMG=$(find staging -name '*.qcow2' -size +100M | head -1)
+          if [ -z "$IMG" ]; then
+            echo "LOI: khong tim thay file .qcow2 > 100MB" >&2
+            ls -lhR staging | head -50 >&2
+            exit 1
+          fi
+          echo "Tim thay: $IMG ($(stat -c %s "$IMG") bytes)"
+          echo "path=$PWD/$IMG" >> "$GITHUB_OUTPUT"
+
+      - name: Tao SSH key chan doan
+        id: key
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/diag
+          ssh-keygen -t ed25519 -N '' -f /tmp/diag/id_diag -C 'lcoj-diagnose' 
+          echo "--- public key ---"
+          cat /tmp/diag/id_diag.pub
+          echo "key=/tmp/diag/id_diag" >> "$GITHUB_OUTPUT"
+          echo "pub=/tmp/diag/id_diag.pub" >> "$GITHUB_OUTPUT"
+
+      - name: Cai libguestfs (de cai key vao image)
+        run: |
+          set -euo pipefail
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            libguestfs-tools linux-image-generic
+          sudo chmod 0644 /boot/vmlinuz-* 2>/dev/null || true
+          export LIBGUESTFS_BACKEND=direct
+          # Kiem tra appliance truoc: lan dau chay co the mat vai phut.
+          timeout -k 30s 10m virt-customize --version
+
+      - name: Cai key chan doan vao BAN SAO
+        env:
+          LIBGUESTFS_BACKEND: direct
+          LIBGUESTFS_MEMSIZE: '2048'
+        run: |
+          set -euo pipefail
+          IMG="${{ steps.img.outputs.path }}"
+          PUB="${{ steps.key.outputs.pub }}"
+
+          # Chep ra file rieng: KHONG duoc cai key vao file goc, va cung
+          # khong duoc de file nay lot vao artifact phat hanh.
+          cp -f "$IMG" /tmp/diag/image-diag.qcow2
+          chmod u+w /tmp/diag/image-diag.qcow2
+
+          bash portable/tools/install-daemon-key.sh /tmp/diag/image-diag.qcow2 "$PUB"
+
+          echo "--- file sau khi cai key ---"
+          ls -lh /tmp/diag/
+          qemu-img info /tmp/diag/image-diag.qcow2
+
+      - name: CHAN DOAN (boot QEMU that + doc log trong guest)
+        env:
+          LCOJ_DIAG_KEY: /tmp/diag/id_diag
+        run: |
+          set +e
+          timeout -k 30s 60m bash portable/tools/diagnose-image.sh \
+            /tmp/diag/image-diag.qcow2 900 2>&1 | tee /tmp/diag/diagnose-stdout.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          echo ""
+          echo "diagnose-image.sh ket thuc rc=$RC"
+          # rc != 0 chi co nghia la khong boot duoc / khong cho duoc /login.
+          # Van phai upload log de xem vi sao.
+          if [ "$RC" -ne 0 ]; then
+            echo "!!! Chan doan KHONG hoan tat (rc=$RC). Van upload log." >&2
+          fi
+
+      - name: Thu log chan doan
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "=== gia tri chan doan rut ra ==="
+          D=/tmp/lcoj-diagnose
+          if [ -d "$D" ]; then
+            ls -l "$D" || true
+            for f in A-port B-judgehost nginx C-firewall D-contest; do
+              if [ -f "$D/$f.log" ]; then
+                echo ""
+                echo "########## $f.log ##########"
+                cat "$D/$f.log"
+              fi
+            done
+          else
+            echo "(khong co thu muc $D)"
+          fi
+
+      - name: Upload log chan doan
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnose-${{ github.run_number }}
+          path: |
+            /tmp/diag/diagnose-stdout.log
+            /tmp/lcoj-diagnose/*.log
+            /tmp/lcoj-diagnose/run/**
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Day log len release body (kenh doc duoc)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          # Release body la kenh duy nhat doc duoc trong moi truong nay
+          # (log channel khac da bi chan o cac lan truoc).
+          BODY=/tmp/diag/report.md
+          {
+            echo "# Chan doan image: $RELEASE_TAG"
+            echo ""
+            echo "Run: ${{ github.run_id }}"
+            echo ""
+            echo '```'
+            echo "### A. PORT :8080 ###"
+            cat /tmp/lcoj-diagnose/A-port.log 2>/dev/null | head -60 || echo "(khong co)"
+            echo ""
+            echo "### B. JUDGEHOST ###"
+            cat /tmp/lcoj-diagnose/B-judgehost.log 2>/dev/null | head -120 || echo "(khong co)"
+            echo ""
+            echo "### NGINX ###"
+            cat /tmp/lcoj-diagnose/nginx.log 2>/dev/null | head -60 || echo "(khong co)"
+            echo ""
+            echo "### D. CONTEST / DONG HO ###"
+            cat /tmp/lcoj-diagnose/D-contest.log 2>/dev/null | head -30 || echo "(khong co)"
+            echo '```'
+          } > "$BODY"
+
+          # Ghi vao mot release rieng de khong pha body cua release phat hanh.
+          TAG=diagnose-log
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Build logs (tu dong)" \
+              --notes "Kenh log chan doan." --prerelease || true
+          fi
+          gh release edit "$TAG" --notes-file "$BODY" 2>&1 || \
+            echo "CANH BAO: khong ghi duoc release body"
+          echo "[OK] da day bao cao len release '$TAG'"
