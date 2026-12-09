@@ -537,6 +537,11 @@ jobs:
       - name: Boot may ao va cai dat
         id: boot
         timeout-minutes: 200
+        env:
+          # Can GH_TOKEN de `gh release edit` gui log khi that bai.
+          # Truoc day step nay KHONG co token -> gh fail im lang (|| true)
+          # -> release body khong bao gio duoc cap nhat -> khong doc duoc log.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
