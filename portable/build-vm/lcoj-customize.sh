@@ -509,40 +509,51 @@ if ! grep -qE "^[[:space:]]*listen[[:space:]]+${LCOJ_WEB_PORT};" "$NGINX_CONF"; 
     exit 1
 fi
 
-# ---- 4b.2 SERVER_PORT + HTTP_HOST: ghi de CA BA bien CGI ------------------
-# Symfonys RouteGenerator dung SERVER_PORT (khong phai SERVER_NAME) de dung
-# URL tuyet doi. Debian fastcgi_params dat SERVER_PORT = $server_port, tro ve
-# 80 -> Location mat :8080. Phai ghi de tuong minh.
-echo "--- 4b.2 fastcgi: SERVER_NAME/SERVER_PORT/HTTP_HOST ---"
+# ---- 4b.2 HTTP_HOST + SERVER_PORT cho moi khoi fastcgi --------------------
+# Vi sao phai ghi de:
+#   /etc/nginx/fastcgi_params cua Debian dat
+#       fastcgi_param SERVER_PORT  $server_port;
+#       fastcgi_param SERVER_NAME  $server_name;
+#       fastcgi_param HTTP_HOST    $host;      <- $host KHONG co port
+#   Symfony dung SERVER_PORT + HTTP_HOST de dung URL tuyet doi. Khi Host
+#   header la "192.168.1.5" (khong port) va SERVER_PORT bi coi la 80,
+#   Location thanh "http://192.168.1.5/login" -> roi mat :8080.
+#
+# Cach sua: chen NGAY SAU moi dong "include fastcgi_params;" hai dong
+# tuong minh. Trong nginx.conf, fastcgi_param dat sau se GHI DE dong truoc,
+# nen hai dong nay thang gia tri mac dinh cua Debian.
+#   - HTTP_HOST   $http_host    : giu nguyen Host header nguoi gui (co port)
+#   - SERVER_PORT $server_port  : port nginx THUC SU nhan ket noi (= 8080)
+echo "--- 4b.2 fastcgi: HTTP_HOST + SERVER_PORT ---"
+
+# nginx-conf-inner: noi chua cac khoi location + include fastcgi_params.
 NGINX_INNER=''
 for c in /etc/domjudge/nginx-conf-inner /etc/nginx/snippets/domjudge-inner; do
     if [ -f "$c" ]; then NGINX_INNER="$c"; break; fi
 done
-if [ -z "$NGINX_INNER" ]; then
-    echo "  [CANH BAO] khong thay nginx-conf-inner; bo qua 4b.2"
+
+# Ap dung cho CA nginx-conf-inner LAN nginx-conf: tuy ban DOMjudge, dong
+# include co the nam o file trong hoac file ngoai. Chi sua dung dong
+# "include fastcgi_params;" nen khong the trung lap.
+FCGI_TARGETS=""
+for f in "$NGINX_INNER" "$NGINX_CONF"; do
+    [ -n "$f" ] || continue
+    [ -f "$f" ] || continue
+    grep -q 'include[[:space:]]\+fastcgi_params;' "$f" || continue
+    FCGI_TARGETS="$FCGI_TARGETS $f"
+done
+
+if [ -z "$FCGI_TARGETS" ]; then
+    echo "  [CANH BAO] khong file nao co 'include fastcgi_params;'" >&2
+    echo "             -> khong ghi de duoc HTTP_HOST/SERVER_PORT." >&2
 else
-    if ! grep -q 'set \$lcoj_server_name \$http_host;' "$NGINX_INNER"; then
-        sed -i "s|^set \$prefix '';|set \$prefix '';\nset \$lcoj_server_name \$http_host;\nif (\$lcoj_server_name = '') { set \$lcoj_server_name \$host; }|" "$NGINX_INNER"
-    fi
-    if ! grep -q 'set \$lcoj_server_port \$server_port;' "$NGINX_INNER"; then
-        sed -i "s|^set \$lcoj_server_name \$http_host;|set \$lcoj_server_name \$http_host;\nset \$lcoj_server_port \$server_port;\nif (\$http_host ~\*:([0-9]+)\$) { set \$lcoj_server_port \$1; }|" "$NGINX_INNER"
-    fi
-    # SERVER_NAME: $host -> bien giu ca port
-    sed -i 's|fastcgi_param SERVER_NAME \$host;|fastcgi_param SERVER_NAME $lcoj_server_name;|g' "$NGINX_INNER"
-    # SERVER_PORT + HTTP_HOST: chen ngay sau SERVER_NAME (moi khoi fastcgi)
-    if ! grep -q 'fastcgi_param SERVER_PORT \$lcoj_server_port;' "$NGINX_INNER"; then
-        sed -i "s|^\([[:space:]]*\)fastcgi_param SERVER_NAME \$lcoj_server_name;|\1fastcgi_param SERVER_NAME \$lcoj_server_name;\n\1fastcgi_param HTTP_HOST \$lcoj_server_name;\n\1fastcgi_param SERVER_PORT \$lcoj_server_port;|" "$NGINX_INNER"
-    fi
-    SN=$(grep -c 'fastcgi_param SERVER_NAME \$lcoj_server_name;' "$NGINX_INNER" || true)
-    SP=$(grep -c 'fastcgi_param SERVER_PORT \$lcoj_server_port;' "$NGINX_INNER" || true)
-    HH=$(grep -c 'fastcgi_param HTTP_HOST \$lcoj_server_name;' "$NGINX_INNER" || true)
-    echo "     SERVER_NAME=$SN  SERVER_PORT=$SP  HTTP_HOST=$HH"
-    if [ "$SP" -eq 0 ] || [ "$HH" -eq 0 ] || [ "$SN" -eq 0 ]; then
-        echo "LOI: chua ghi de du 3 bien CGI trong $NGINX_INNER" >&2
-        grep -nE 'fastcgi_param (SERVER_NAME|SERVER_PORT|HTTP_HOST)' "$NGINX_INNER" >&2 || true
-        exit 1
-    fi
-    echo "  [OK] da ghi de 3 bien CGI o $SN khoi"
+    for f in $FCGI_TARGETS; do
+        if ! grep -qE '^[[:space:]]*fastcgi_param[[:space:]]+SERVER_PORT[[:space:]]+\$server_port;' "$f"; then
+            sed -i -E 's|^([[:space:]]*)include[[:space:]]+fastcgi_params;|\1include fastcgi_params;\n\1fastcgi_param HTTP_HOST $http_host;\n\1fastcgi_param SERVER_PORT $server_port;|' "$f"
+        fi
+        echo "     $f"
+        grep -nE '^[[:space:]]*(include[[:space:]]+fastcgi_params|fastcgi_param[[:space:]]+(HTTP_HOST|SERVER_PORT))' "$f" | sed 's/^/       /'
+    done
 fi
 
 # ---- 4b.3 Bo site default + bat site domjudge -----------------------------
@@ -550,23 +561,34 @@ echo "--- 4b.3 bat site nginx ---"
 rm -f /etc/nginx/sites-enabled/default
 ln -sfn "$NGINX_CONF" /etc/nginx/sites-enabled/domjudge 2>/dev/null || true
 
-# ---- 4b.4 restapi.secret tro 127.0.0.1:8080 ------------------------------
+# ---- 4b.4 restapi.secret: endpoint -> http://127.0.0.1:8080/api/ ----------
+# CO HAI ban restapi.secret va judgehost CHI doc ban cua no:
+#     domserver : /etc/domjudge/restapi.secret
+#     judgehost : /opt/domjudge/judgehost/etc/restapi.secret
+# Sua ca hai (neu ton tai), va GIU NGUYEN username:password: chi thay
+# phan scheme://host:port/, giu nguyen duong dan /api/.
 echo "--- 4b.4 restapi.secret ---"
-RA_SECRET="${DJ_VERSION_ETC}/restapi.secret"
-if [ -f "$RA_SECRET" ]; then
-    OLDPORT=$(grep -oE 'http://[^ :]+:[0-9]+' "$RA_SECRET" | head -1 || true)
-    if grep -qE 'http://[^ :]+:80/' "$RA_SECRET"; then
-        sed -i -E "s|http://([^ :/]+):80/|http://\\1:${LCOJ_WEB_PORT}/|g" "$RA_SECRET"
+RA_FOUND=0
+for f in "${DJ_VERSION_ETC}/restapi.secret" \
+         /opt/domjudge/judgehost/etc/restapi.secret; do
+    [ -f "$f" ] || continue
+    RA_FOUND=1
+    BEFORE=$(grep -oE 'http://[^[:space:]]+' "$f" | head -1 || true)
+    # Chi thay scheme://host[:port] -> khong dong vao user/pass/path.
+    sed -i -E "s#http://[^/[:space:]]+#http://127.0.0.1:${LCOJ_WEB_PORT}#g" "$f"
+    AFTER=$(grep -oE 'http://[^[:space:]]+' "$f" | head -1 || true)
+    # Quyen: judgehost chay bang user domjudge, file phai doc duoc boi no.
+    if id domjudge >/dev/null 2>&1; then
+        chown domjudge:domjudge "$f" 2>/dev/null || true
     fi
-    if grep -q '127.0.0.1' "$RA_SECRET" && ! grep -qE ":${LCOJ_WEB_PORT}/" "$RA_SECRET"; then
-        sed -i -E "s|http://127.0.0.1/|http://127.0.0.1:${LCOJ_WEB_PORT}/|g" "$RA_SECRET"
-    fi
-    chmod 640 "$RA_SECRET" 2>/dev/null || true
-    chown root:www-data "$RA_SECRET" 2>/dev/null || true
-    echo "     truoc: ${OLDPORT}"
-    echo "     sau  : $(grep -oE 'http://[^ ]+' "$RA_SECRET" | head -1)"
-else
-    echo "  [CANH BAO] khong thay $RA_SECRET"
+    chmod 640 "$f" 2>/dev/null || true
+    echo "     $f"
+    echo "       truoc: ${BEFORE:-(khong co URL)}"
+    echo "       sau  : ${AFTER:-(khong co URL)}"
+    echo "       quyen: $(stat -c '%U:%G %a' "$f" 2>/dev/null || echo '?')"
+done
+if [ "$RA_FOUND" -eq 0 ]; then
+    echo "  [CANH BAO] khong thay restapi.secret trong image" >&2
 fi
 
 # ---- 4b.5 DROP-IN systemd: thu tu boot + tu khoi phuc ---------------------
@@ -649,10 +671,55 @@ grep -q 'absolute_redirect off;' "$NGINX_CONF" \
     && echo "  [OK] timezone Asia/Ho_Chi_Minh" || { echo "  [FAIL] timezone" >&2; CHK_FAIL=1; }
 [ "$(cat /etc/hostname)" = 'lcoj-base' ] \
     && echo "  [OK] hostname lcoj-base" || { echo "  [FAIL] hostname" >&2; CHK_FAIL=1; }
-grep -q '^fastcgi_param SERVER_PORT \$lcoj_server_port;' "$NGINX_INNER" 2>/dev/null \
-    && echo "  [OK] fastcgi_param SERVER_PORT da ghi de" || { echo "  [FAIL] SERVER_PORT" >&2; CHK_FAIL=1; }
-grep -qE "http://127.0.0.1:${LCOJ_WEB_PORT}/" "$RA_SECRET" 2>/dev/null \
-    && echo "  [OK] restapi.secret tro 127.0.0.1:${LCOJ_WEB_PORT}" || { echo "  [CANH BAO] restapi.secret" >&2; }
+# Cho phep khoang trang dau dong: trong nginx-conf-inner cac dong nay thut
+# le bang TAB. Thieu [[:space:]]* la check sai trong khi file da dung.
+SP_TOTAL=0
+for f in $FCGI_TARGETS; do
+    [ -n "$f" ] || continue
+    grep -qE '^[[:space:]]*fastcgi_param[[:space:]]+SERVER_PORT[[:space:]]+\$server_port;' "$f" \
+        && SP_TOTAL=$((SP_TOTAL + 1))
+done
+if [ "$SP_TOTAL" -gt 0 ]; then
+    echo "  [OK] SERVER_PORT \$server_port da ghi de o ${SP_TOTAL} file"
+else
+    echo "  [FAIL] SERVER_PORT chua duoc ghi de" >&2
+    CHK_FAIL=1
+fi
+
+HH_TOTAL=0
+for f in $FCGI_TARGETS; do
+    [ -n "$f" ] || continue
+    grep -qE '^[[:space:]]*fastcgi_param[[:space:]]+HTTP_HOST[[:space:]]+\$http_host;' "$f" \
+        && HH_TOTAL=$((HH_TOTAL + 1))
+done
+if [ "$HH_TOTAL" -gt 0 ]; then
+    echo "  [OK] HTTP_HOST \$http_host da ghi de o ${HH_TOTAL} file"
+else
+    echo "  [FAIL] HTTP_HOST chua duoc ghi de" >&2
+    CHK_FAIL=1
+fi
+
+# restapi.secret: chi bao loi khi TIM THAY file ma URL van chua dung.
+RA_BAD=0
+RA_OK=0
+for f in "${DJ_VERSION_ETC}/restapi.secret" \
+         /opt/domjudge/judgehost/etc/restapi.secret; do
+    [ -f "$f" ] || continue
+    if grep -qE "http://127\.0\.0\.1:${LCOJ_WEB_PORT}/" "$f"; then
+        RA_OK=$((RA_OK + 1))
+    else
+        RA_BAD=$((RA_BAD + 1))
+        echo "  [FAIL] $f chua tro 127.0.0.1:${LCOJ_WEB_PORT}" >&2
+        grep -oE 'http://[^[:space:]]+' "$f" | sed 's/^/         hien tai: /' >&2 || true
+    fi
+done
+if [ "$RA_BAD" -eq 0 ] && [ "$RA_OK" -gt 0 ]; then
+    echo "  [OK] restapi.secret tro http://127.0.0.1:${LCOJ_WEB_PORT}/ (${RA_OK} file)"
+elif [ "$RA_OK" -eq 0 ] && [ "$RA_BAD" -eq 0 ]; then
+    echo "  [CANH BAO] khong thay restapi.secret trong image"
+else
+    CHK_FAIL=1
+fi
 if [ "$CHK_FAIL" -ne 0 ]; then
     echo "LOI: kiem chung 4b that bai - KHONG dong goi image nay." >&2
     exit 1
