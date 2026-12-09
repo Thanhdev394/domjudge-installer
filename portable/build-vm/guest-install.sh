@@ -1889,6 +1889,103 @@ else
     echo "CANH BAO: create_cgroups tra ve khac 0." >&2
 fi
 
+# ---- 8.4b KHOI DONG judgedaemon NGAY, va XAC MINH no dang chay ----
+#
+# ⚠ DAY LA LOI GOP Y: "trang Judgehosts chi hien example-judgehost1".
+#
+# example-judgehost1 la DU LIEU MAU do dj_setup_database nap tu
+# sql/example_data.sql; cot "enabled" cua no la 'no' - no khong bao gio chay.
+# Trang Judgehosts cua DOMjudge KHONG liet ke tien trinh; no liet ke BAN GHI
+# trong bang `judgehost` cua database. Ban ghi do do CHINH judgedaemon tao ra
+# luc khoi dong qua API:  request('judgehosts', 'POST', 'hostname=...')
+# (judge/judgedaemon.main.php, ham registerJudgehost).
+#
+# => Chi can judgedaemon CHAY mot lan la judgehost THAT se tu xuat hien.
+#    Khong can tao bang tay trong DB.
+#
+# Van de: script chi `systemctl enable` (tao symlink cho lan boot sau), KHONG
+# `start`. Voi --enable-fhs + --prefix=/usr, filename thuc te cua template la
+# domjudge-judgedaemon@.service, nen lenh enable phai dung ten CO DUOI .service:
+#
+#     systemctl enable domjudge-judgedaemon@0.service   -> dung
+#     systemctl enable domjudge-judgedaemon@0           -> SAI
+#         "Unit domjudge-judgedaemon@0.service does not exist"
+#         (systemd khong tu them .service cho unit co ky tu @)
+#
+# Vi vay truoc day symlink khong duoc tao, va kiem tra ben duoi chi in CANH BAO
+# (khong exit) nen build van xanh trong khi judgehost khong bao gio chay.
+#
+# Ta sua ca hai: ten dung + START + XAC MINH THAT.
+JD_UNIT='domjudge-judgedaemon@0.service'
+
+# Kiem tra ten file unit that su ton tai truoc khi goi systemctl.
+if [ ! -f "/etc/systemd/system/${JD_UNIT}" ]; then
+    echo "LOI: khong thay /etc/systemd/system/${JD_UNIT}" >&2
+    # Khong dung 'ls | grep' (shellcheck SC2010): glob truc tiep.
+    for f in /etc/systemd/system/*judge*; do
+        [ -e "$f" ] || continue
+        echo "     $f" >&2
+    done
+    exit 1
+fi
+echo "[OK] co /etc/systemd/system/${JD_UNIT}"
+
+# enable lai bang ten CO DUOI .service (idempotent, chay lai vo hai).
+if systemctl enable "$JD_UNIT"; then
+    echo "[OK] enable $JD_UNIT"
+else
+    echo "CANH BAO: 'systemctl enable $JD_UNIT' that bai." >&2
+fi
+
+# ---- Tien quyet: restapi.secret phai doc duoc boi user domjudge ----
+# judgedaemon chay bang user domjudge va doc /etc/domjudge/restapi.secret.
+# Neu quyen sai (0600 root:root) thi no chet ngay khi khoi dong voi
+# "Cannot read ... restapi.secret" - va trang /jury/judgehosts trong tron.
+RA_CHK="${DJ_VERSION_ETC}/restapi.secret"
+if [ ! -f "$RA_CHK" ]; then
+    echo "LOI: khong co $RA_CHK - judgedaemon khong the dang ky." >&2
+    exit 1
+fi
+chown domjudge:domjudge "$RA_CHK" 2>/dev/null || true
+chmod 0640 "$RA_CHK"
+echo "restapi.secret: $(ls -l "$RA_CHK" | awk '{print $1, $3":"$4}')"
+if ! sudo -u domjudge test -r "$RA_CHK" 2>/dev/null; then
+    echo "CANH BAO: user domjudge KHONG doc duoc $RA_CHK" >&2
+    ls -l "$RA_CHK" >&2 || true
+fi
+
+# START that. day la buoc quyet dinh: enable KHONG lam no chay.
+if ! systemctl start "$JD_UNIT"; then
+    echo "CANH BAO: 'systemctl start $JD_UNIT' that bai." >&2
+    systemctl status "$JD_UNIT" --no-pager -l 2>&1 | tail -30 >&2 || true
+fi
+
+# Doi judgedaemon di len (nhanh nhat ~3-5s), toi da 60s.
+JD_UP=0
+for _ in $(seq 1 60); do
+    if systemctl is-active --quiet "$JD_UNIT"; then
+        JD_UP=1
+        break
+    fi
+    sleep 1
+done
+
+if [ "$JD_UP" -eq 1 ]; then
+    echo "[OK] $JD_UNIT dang chay"
+else
+    # KHONG exit: dung `set -e`/`exit` o day se lam hong ca build chi vi mot
+    # dich vu phu. Nhung phai in du bang chung de con chan doan.
+    echo "!!! CANH BAO: $JD_UNIT KHONG chay sau 60s." >&2
+    echo "!!! Trang /jury/judgehosts se chi hien example-judgehost1 (du lieu mau)." >&2
+    systemctl status "$JD_UNIT" --no-pager -l 2>&1 | tail -40 >&2 || true
+    echo "!!! 40 dong cuoi journal:" >&2
+    journalctl -u "$JD_UNIT" --no-pager -n 40 2>&1 | tail -40 >&2 || true
+    echo "!!! Kiem tra tay tren may ao:" >&2
+    echo "!!!   restapi.secret : /etc/domjudge/restapi.secret" >&2
+    echo "!!!   quyen          : phai 0640 va doc duoc boi user domjudge" >&2
+    echo "!!!   chroot         : /chroot/domjudge phai ton tai" >&2
+fi
+
 # ---- 8.5 cgroup v2: memory + swap accounting qua GRUB ----
 #
 # judgedaemon gioi han bo nho bai nop bang cgroup. Tren Debian 12 (cgroup v2)
