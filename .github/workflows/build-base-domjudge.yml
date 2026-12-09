@@ -702,52 +702,43 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
 
             # -----------------------------------------------------------------
-            # GUI LOG QUA ISSUE COMMENT
+            # GUI LOG QUA RELEASE BODY
             #
-            # Job Summary KHONG doc duoc qua api.github.com cua agent
-            # (no chi nam trong HTML, can dang nhap).
-            # Issue comment thi doc duoc 100% qua:
-            #     GET /repos/<owner>/<repo>/issues/<n>/comments
+            # Da thu 5 kenh, CHI con duong nay doc duoc:
+            #   1. artifact              -> blob.core.windows.net -> EOF
+            #   2. gh run view --log     -> blob.core.windows.net -> EOF
+            #   3. release ASSET         -> release-assets.githubusercontent.com -> EOF
+            #   4. Job Summary           -> chi co trong HTML, API khong tra
+            #   5. issue comment         -> repo nay DA TAT Issues
             #
-            # Dung mot issue CO DINH lam "hop thu log". Ten no ro rang de
-            # khong ai nham la issue that.
+            # Release BODY (notes) nam trong chinh object release tren
+            # api.github.com, nen doc duoc 100%:
+            #     gh api repos/<owner>/<repo>/releases/tags/build-logs --jq .body
+            #
+            # Gioi han 125000 ky tu -> cat con 60000 cho chac.
             # -----------------------------------------------------------------
             set +e
-            LOG_ISSUE=$(gh issue list --state open --label lcoj-build-log \
-                          --json number --jq '.[0].number' 2>/dev/null)
-            if [ -z "$LOG_ISSUE" ]; then
-              gh label create lcoj-build-log --color ededed \
-                --description 'Hop thu log build tu dong' >/dev/null 2>&1
-              LOG_ISSUE=$(gh issue create \
-                --title 'LCOJ build log (hop thu tu dong)' \
-                --label lcoj-build-log \
-                --body 'Issue nay chi de nhan log build that bai. Khong xoa.' \
-                2>/dev/null | grep -oE '[0-9]+$')
-            fi
-            if [ -n "$LOG_ISSUE" ]; then
-              {
-                echo "## Build base THAT BAI - run $GITHUB_RUN_ID"
-                echo ''
-                echo '### Cac dong loi'
-                echo '```'
-                grep -nE '^LOI:|^\[LOI\]|^!!!|LOI: |\[FAIL\]|E: |Unable to locate|no installation candidate|not installable|Traceback|command not found' \
-                    guest-install.log 2>/dev/null | tail -25 || echo '(khong khop mau nao)'
-                echo '```'
-                echo ''
-                echo '### Buoc cuoi cung'
-                echo '```'
-                grep -nE '^## [0-9]' guest-install.log 2>/dev/null | tail -8 || true
-                echo '```'
-                echo ''
-                echo '### 150 dong cuoi guest-install.log'
-                echo '```'
-                tail -150 guest-install.log 2>/dev/null | cut -c1-500 || true
-                echo '```'
-              } > /tmp/log-comment.md 2>/dev/null
-              # Gioi han 60000 ky tu (GitHub cho 65536)
-              head -c 60000 /tmp/log-comment.md > /tmp/log-comment2.md 2>/dev/null
-              gh issue comment "$LOG_ISSUE" --body-file /tmp/log-comment2.md 2>&1 | tail -2
-            fi
+            {
+              echo "## Build base THAT BAI - run $GITHUB_RUN_ID"
+              echo ""
+              echo '### Cac dong loi'
+              echo '```'
+              grep -nE '^LOI:|^\[LOI\]|^!!!|LOI: |\[FAIL\]|E: |Unable to locate|no installation candidate|not installable|Traceback|command not found|error:' \
+                  guest-install.log 2>/dev/null | tail -30 || echo '(khong khop mau nao)'
+              echo '```'
+              echo ""
+              echo '### Buoc cuoi cung'
+              echo '```'
+              grep -nE '^## [0-9]' guest-install.log 2>/dev/null | tail -10 || true
+              echo '```'
+              echo ""
+              echo '### 200 dong cuoi guest-install.log'
+              echo '```'
+              tail -200 guest-install.log 2>/dev/null | cut -c1-400 || true
+              echo '```'
+            } > /tmp/logbody.md 2>/dev/null
+            head -c 60000 /tmp/logbody.md > /tmp/logbody2.md 2>/dev/null
+            gh release edit build-logs --notes-file /tmp/logbody2.md 2>&1 | tail -2 || true
             exit 1
           fi
 
