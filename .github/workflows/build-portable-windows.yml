@@ -795,50 +795,61 @@ jobs:
           echo "=== [S2] Cho /login tra 200 (toi da ${WAIT_READY}s) ==="
           echo ">>> bat dau cho luc: $(date -u +%H:%M:%S) UTC"
           T_START=$(date +%s)
-          READY=0; CODE=000
-          for _ in $(seq 1 "$WAIT_READY"); do
+          READY=0; CODE=000; IDX=0
+
+          # KHONG dung "for _ in $(seq ...)": trong bash, "_" la bien DAC BIET
+          # (luon bi gan = doi so cuoi cua lenh truoc). Dung no lam bien vong
+          # lap lam $((_ % 30)) tinh ra rac va vong lap thoat som - dung trieu
+          # chung run 37: ELAPSED=5s trong khi WAIT_CONFIG=1500s.
+          # Dung while + bien thuong + dem ro rang.
+          while [ "$IDX" -lt "$WAIT_READY" ]; do
+            IDX=$((IDX + 1))
             CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 5 \
                    http://127.0.0.1:18080/login 2>/dev/null) || CODE=000
             [ -z "$CODE" ] && CODE=000
             if [ "$CODE" = "200" ]; then READY=1; break; fi
-            if [ $((_ % 30)) -eq 0 ]; then
-              echo "$(date -u +%H:%M:%S) iter=$_ elapsed=$(( $(date +%s) - T_START ))s http=$CODE lines=$(wc -l < "$CONSOLE" 2>/dev/null || echo 0)" >> "$SMOKE/progress.log"
+
+            # Ghi tien trinh moi 15 giay -> file (khong the doc stdout step).
+            if [ $((IDX % 15)) -eq 0 ]; then
+              echo "$(date -u +%H:%M:%S) idx=$IDX elapsed=$(( $(date +%s) - T_START ))s http=$CODE lines=$(wc -l < "$CONSOLE" 2>/dev/null || echo 0)" >> "$SMOKE/progress.log"
             fi
-            if [ $((_ % 60)) -eq 0 ]; then
-              echo ">>>   ... ${_}s, HTTP=$CODE"
+            if [ $((IDX % 60)) -eq 0 ]; then
+              echo ">>>   ... ${IDX}s, HTTP=$CODE"
               tail -1 "$CONSOLE" 2>/dev/null | tr -d '\r' | cut -c1-120 || true
-              # Chan doan sot: QEMU con song? console con lon ra? CPU co chay?
-              if kill -0 "$QPID" 2>/dev/null; then
-                echo "        qemu=alive console=$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)B cpu=$(ps -o %cpu= -p "$QPID" 2>/dev/null | tr -d ' ')% size=$(du -h "$IMG" 2>/dev/null | cut -f1)"
-              else
+              if ! kill -0 "$QPID" 2>/dev/null; then
                 echo "        [FAIL] QEMU DA CHET (khong con PID $QPID)"
                 tail -40 "$CONSOLE" 2>/dev/null | tr -d '\r' || true
+                { echo "FAIL_STAGE=qemu-died-during-wait"
+                  echo "qemu_alive=no IDX=$IDX"
+                } > "$SMOKE/smoke-summary.txt"
                 exit 1
               fi
+              echo "        qemu=alive console=$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)B"
             fi
             sleep 1
           done
 
           if [ "$READY" -ne 1 ]; then
-            echo ""
-            echo "[FAIL] /login KHONG tra 200 sau ${WAIT_READY}s (cuoi cung HTTP=$CODE)"
-            echo "       File cau hinh dung khong du - phai xem log that trong guest."
-            echo "------- 60 dong cuoi console -------"
-            tail -60 "$CONSOLE" || true
-            echo "------------------------------------"
-            # Giu console lai de buoc sau day len release (kenh doc duoc).
-            cp -f "$CONSOLE" "$SMOKE/console-full.log" 2>/dev/null || true
             T_ELAPSED=$(( $(date +%s) - T_START ))
+            echo ""
+            echo "[FAIL] /login KHONG tra 200: da thu ${IDX} lan trong ${T_ELAPSED}s"
+            echo "------- 40 dong cuoi console -------"
+            tail -40 "$CONSOLE" || true
+            echo "------------------------------------"
+            cp -f "$CONSOLE" "$SMOKE/console-full.log" 2>/dev/null || true
             { echo "FAIL_STAGE=login-not-200"
               echo "READY=0 CODE=$CODE WAIT_CONFIG=${WAIT_READY}s ELAPSED=${T_ELAPSED}s"
-              echo "loop_ran_full=$([ "$T_ELAPSED" -ge $((WAIT_READY - 30)) ] && echo yes || echo NO_THOAT_SOM)"
+              echo "iterations_actual=$IDX"
+              echo "loop_ran_full=$([ "$T_ELAPSED" -ge $((WAIT_READY * 8 / 10)) ] && echo yes || echo NO_THOAT_SOM)"
               echo "qemu_alive=$(kill -0 "$QPID" 2>/dev/null && echo yes || echo no)"
               echo "console_bytes=$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)"
               echo "console_lines=$(wc -l < "$CONSOLE" 2>/dev/null || echo 0)"
-              echo "guest_reached_login_prompt=$(grep -c 'lcoj-base login:' "$CONSOLE" 2>/dev/null || echo 0)"
-              echo "guest_nginx_running=$(grep -c 'Started.*nginx' "$CONSOLE" 2>/dev/null || echo 0)"
+              echo "guest_nginx_running=$(grep -c 'Started.*nginx' "$CONSOLE" 2>/dev/null || true)"
+              echo "guest_judgedaemon_starting=$(grep -c 'Starting.*judgedaemon' "$CONSOLE" 2>/dev/null || true)"
+              echo "guest_mariadb_running=$(grep -c 'Started.*mariadb' "$CONSOLE" 2>/dev/null || true)"
               echo "host_curl_18080=$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:18080/login 2>/dev/null || echo 000)"
-              echo "port_18080_listen=$(ss -lnt 2>/dev/null | grep -c ':18080' || echo 0)"
+              echo "host_curl_18080_retry=$(sleep 5; curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:18080/login 2>/dev/null || echo 000)"
+              echo "port_18080_listen=$(ss -lnt 2>/dev/null | grep -c ':18080' || true)"
             } > "$SMOKE/smoke-summary.txt"
             exit 1
           fi
