@@ -1543,6 +1543,14 @@ APTCONF
     echo "Tao chroot cham bai (debootstrap) - co the mat 3-15 phut..."
     echo "Ep apt noninteractive: DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-noninteractive}, APT::Get::Assume-Yes=true"
 
+    # Danh sach goi trong chroot:
+    #   -i : goi "install deps" - goi ma DEB_BUILD re (trinh bien dich)
+    #   -r : goi runtime
+    #
+    # ⚠ TRUOC DAY THIEU gcc,g++: chi co python3 va JDK. Nghia la bai nop
+    #   C/C++ se KHONG BIEN DICH DUOC trong chroot -> hoc sinh lam bai dung
+    #   van bi "Compiler exited with nonzero exit code". Phai co gcc,g++.
+    #   Day cung la cac goi dj_make_chroot mac dinh cua upstream.
     if ! timeout -k 30s 25m env \
             DEBIAN_FRONTEND=noninteractive \
             DEBCONF_NONINTERACTIVE_SEEN=true \
@@ -1552,7 +1560,7 @@ APTCONF
             "$DJ_MAKE_CHROOT" \
             -d "${CHROOT_DIR}" \
             -D Debian -R stable \
-            -i python3 \
+            -i gcc,g++,python3 \
             -r default-jdk-headless,default-jre-headless,pypy3 \
             -y 2>&1 | tee /tmp/lcoj-chroot.log; then
         RC=${PIPESTATUS[0]}
@@ -1765,6 +1773,29 @@ if grep -qE '@[A-Za-z_]+@' /etc/systemd/system/domjudge-judgedaemon@.service; th
     exit 1
 fi
 
+
+# ---- Delegate=yes: can cho cgroup v2 ----
+#
+# Template goc upstream (judge/domjudge-judgedaemon@.service.in) KHONG co
+# Delegate=. Tren cgroup v2 (Debian 12), judgedaemon can tao cgroup con
+# ben trong cgroup cua chinh no de dat MemoryLimit cho tung bai nop
+# (runguard). Neu khong co Delegate=yes, systemd giu quyen quan ly moi
+# cgroup con -> judgedaemon khong tao duoc -> cham bai loi:
+#     "Cannot add process to cgroup"
+# hoac bai nop chay KHONG bi gioi han bo nho.
+#
+# Them vao muc [Service] neu chua co (idempotent).
+if ! grep -q '^Delegate=' /etc/systemd/system/domjudge-judgedaemon@.service; then
+    # chen ngay truoc dong "Restart=" (hoac truoc [Install] neu khong co)
+    if grep -q '^Restart=' /etc/systemd/system/domjudge-judgedaemon@.service; then
+        sed -i '/^Restart=/i Delegate=yes' /etc/systemd/system/domjudge-judgedaemon@.service
+    else
+        sed -i '/^\[Install\]/i Delegate=yes\n' /etc/systemd/system/domjudge-judgedaemon@.service
+    fi
+    echo "[OK] da them Delegate=yes vao domjudge-judgedaemon@.service"
+else
+    echo "[OK] domjudge-judgedaemon@.service da co Delegate="
+fi
 
 # Them [Install] vao judgedaemon@.service (template goc thieu).
 if ! grep -q '^\[Install\]' /etc/systemd/system/domjudge-judgedaemon@.service; then

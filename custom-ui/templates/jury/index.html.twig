@@ -1,0 +1,115 @@
+{% extends "jury/base.html.twig" %}
+
+{% block title %}{{ parent() }} - Giao dien giam thi{% endblock %}
+
+{% block extrahead %}
+{{ parent() }}
+{% endblock %}
+
+{% block content %}
+<h1>LCOJ - Giao dien giam thi</h1>
+
+<a href="https://www.domjudge.org/">
+  <img src="{{ asset('images/DOMjudgelogo.svg') }}" id="djlogo" alt="DOMjudge logo" class="float-end d-none d-md-block" title="The DOMjudge logo: free as in beer!">
+</a>
+
+<div class="row equal mt-3">
+    <div class="col-lg-4 col-md-5 col-sm-6 mt-3">
+        {% if is_granted('ROLE_JURY') %}
+        <div class="card mb-3">
+            <div class="card-header">
+                Truoc ky thi:
+            </div>
+            <div class="card-body">
+                <ul>
+                    <li><a href="{{ path('jury_contests') }}">Ky thi</a></li>
+                    <li><a href="{{ path('jury_executables') }}">File thuc thi</a></li>
+                    <li><a href="{{ path('jury_judgehosts') }}">May cham bai</a></li>
+                    <li><a href="{{ path('jury_languages') }}">Ngon ngu lap trinh</a></li>
+                    <li><a href="{{ path('jury_problems') }}">Bai toan</a></li>
+                    <li><a href="{{ path('jury_problemset') }}">Xem truoc trang de bai cua doi</a></li>
+                    <li><a href="{{ path('jury_users') }}">Tai khoan</a></li>
+                    <li><a href="{{ path('jury_teams') }}">Doi thi</a></li>
+                    <li><a href="{{ path('jury_team_categories') }}">Nhom doi thi</a></li>
+                    <li><a href="{{ path('jury_team_affiliations') }}">Don vi / Truong</a></li>
+                    <li><a href="{{ path('jury_judging_verifier') }}">Kiem tra ket qua cham</a></li>
+                    <li><a href="{{ path('jury_versions') }}">Phien ban trinh bien dich</a></li>
+                </ul>
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="card mb-3">
+            <div class="card-header">
+                Trong ky thi:
+            </div>
+            <div class="card-body">
+                <ul>
+                    {% if is_granted('ROLE_ADMIN') or is_granted('ROLE_BALLOON') %}
+                        <li><a href="{{ path('jury_balloons') }}">Trang thai bong bong</a></li>
+                    {% endif %}
+                    {% if is_granted('ROLE_CLARIFICATION_RW') %}
+                        <li><a href="{{ path('jury_clarifications') }}">Hoi dap</a></li>
+                    {% endif %}
+                    {% if is_granted('ROLE_JURY') %}
+                        <li><a href="{{ path('jury_internal_errors') }}">Loi he thong</a></li>
+                    {% endif %}
+                    {% if have_printing %}
+                        <li><a href="{{ path('jury_print') }}">In bai</a></li>
+                    {% endif %}
+                    {% if is_granted('ROLE_JURY') %}
+                        <li><a href="{{ path('jury_rejudgings') }}">Cham lai</a></li>
+                        <li><a href="{{ path('jury_scoreboard') }}">Bang diem</a></li>
+                        <li><a href="{{ path('analysis_index') }}">Thong ke / Phan tich</a></li>
+                        <li><a href="{{ path('jury_submissions') }}">Bai nop</a></li>
+                        {% if is_granted('ROLE_ADMIN') %}
+                            <li><a href="{{ path('jury_queue_tasks') }}">Hang doi cham bai</a></li>
+                        {% endif %}
+                        {% if show_shadow_differences %}
+                            <li><a href="{{ path('jury_shadow_differences') }}">Khac biet diem</a></li>
+                            <li><a href="{{ path('jury_external_contest') }}">Ky thi ben ngoai</a></li>
+                        {% endif %}
+                    {% endif %}
+                </ul>
+            </div>
+        </div>
+    </div>
+
+  <div class="col-lg-4 col-md-5 col-sm-6 mt-3">
+    {% if is_granted('ROLE_ADMIN') %}
+    <div class="card mb-3">
+      <div class="card-header">
+        Quan tri he thong:
+      </div>
+      <div class="card-body">
+        <ul>
+          <li><a href="{{ path('jury_config') }}">Cau hinh he thong</a></li>
+          <li><a href="{{ path('jury_config_check') }}">Kiem tra cau hinh</a></li>
+          <li><a href="{{ path('jury_import_export') }}">Nhap / xuat du lieu</a></li>
+          <li><a href="{{ path('jury_generate_passwords') }}">Quan ly mat khau doi thi</a></li>
+          <li><a href="{{ path('jury_refresh_cache') }}">Lam moi bo dem bang diem</a></li>
+          <li><a href="{{ path('jury_auditlog') }}">Nhat ky kiem toan</a></li>
+          {% if adminer_enabled %}
+            <li><a href="{{ path('jury_adminer', {username: '', db: 'domjudge'}) }}">Trinh sua co so du lieu Adminer</a></li>
+          {% endif %}
+        </ul>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="card mb-3">
+      <div class="card-header">
+        Tai lieu:
+      </div>
+      <div class="card-body">
+        <ul>
+        <li><a href="{{ asset('doc/manual/html/index.html') }}">Huong dan DOMjudge</a></li>
+        <li><a href="{{ asset('doc/manual/domjudge-team-manual.pdf') }}">Huong dan doi thi <i class="fas fa-file-pdf"></i></a></li>
+        <li><a href="{{ path('app.swagger_ui') }}">Tai lieu API</a><br />
+            Xem them <a href="{{ CCS_SPEC_API_URL }}">API ky thi ICPC</a>.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
