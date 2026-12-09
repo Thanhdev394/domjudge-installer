@@ -743,17 +743,36 @@ jobs:
             echo ">>> khong co /dev/kvm -> dung TCG (boot ~900s, cho toi ${WAIT_READY}s)"
           fi
 
+          # Cau hinh nay COPY NGUYEN tu portable/tools/diagnose-image.sh - ban
+          # da chung minh boot duoc toi "lcoj-base login:" tren cung runner.
+          # Ba khac biet tung lam smoke treo o giay 2.7-3.0 (console dung han,
+          # QEMU van song, khong panic, khong OOM):
+          #   1. -m 4096 (khong phai 3072): mariadb + php-fpm can nhieu RAM
+          #   2. KHONG -machine q35: dung i440fx mac dinh nhu ban da boot duoc
+          #   3. -nographic -no-reboot thay cho -display none
+          # -nographic: QEMU dung serial lam console va KHONG tao VGA.
+          #   Voi -display none (ban cu), kernel Debian van co gang khoi tao
+          #   framebuffer cho VGA khong ton tai -> console dung han o giay
+          #   2.7-3.1 trong khi QEMU van song. Day chinh la trieu chung.
+          # Khong dung -daemonize: -nographic ghi console ra stdout, nen ta
+          #   chay nen bang "&" va redirect stdout ra file.
           qemu-system-x86_64 \
-            -machine q35 "${ACCEL[@]}" \
-            -smp 4 -m 3072 \
-            -drive "file=$IMG,if=virtio,format=qcow2,snapshot=on" \
+            "${ACCEL[@]}" \
+            -m 4096 -smp 4 \
+            -nographic -no-reboot \
+            -snapshot \
+            -drive "file=$IMG,if=virtio,format=qcow2" \
             -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:18080-:8080" \
             -device virtio-net-pci,netdev=net0 \
-            -display none -serial "file:$CONSOLE" \
-            -daemonize -pidfile "$SMOKE/qemu.pid" || {
-              echo "[FAIL] khong khoi dong duoc QEMU"; tail -30 "$CONSOLE" 2>/dev/null; exit 1; }
-
-          QPID=$(cat "$SMOKE/qemu.pid")
+            > "$CONSOLE" 2>&1 &
+          QPID=$!
+          echo "$QPID" > "$SMOKE/qemu.pid"
+          sleep 3
+          if ! kill -0 "$QPID" 2>/dev/null; then
+            echo "[FAIL] QEMU thoat ngay sau khi khoi dong"
+            tail -30 "$CONSOLE" 2>/dev/null || true
+            exit 1
+          fi
           echo ">>> QEMU PID=$QPID"
           cleanup() {
             [ -n "${QPID:-}" ] && kill "$QPID" 2>/dev/null || true
