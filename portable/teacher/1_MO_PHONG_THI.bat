@@ -102,6 +102,24 @@ REM QEMU portable KHONG co SDL3.dll -> dialog "Failed loading SDL3
 REM library" chan ngang va file do tang toc bi rong (0 KB).
 REM -machine none: chi hoi tang toc, khong can khoi tao may ao.
 "%QEMU_EXE%" -machine none -display none -accel help >"%ACCELFILE%" 2>nul
+set "PROBE_RC=!errorlevel!"
+
+REM ---------------------------------------------------------------------
+REM  CHAN DOAN: neu QEMU khong chay duoc thi bao NGAY va RO RANG.
+REM  Truoc day probe that bai trong IM LANG -> den lenh chay that moi
+REM  phat hien, va nguoi dung chi thay "khong lam gi" -> kho debug.
+REM
+REM  Ma loi Windows hay gap (hex -> errorlevel la so AM, nen phai so
+REM  sanh bang chuoi, KHONG dung "if errorlevel" vi no chi kiem tra >= 1):
+REM    0xC0000142  STATUS_DLL_INIT_FAILED   - mot DLL nap duoc nhung
+REM                                           DllMain that bai. Thuong do
+REM                                           Windows Defender cach ly file
+REM                                           .dll, hoac thieu VC++ Redist.
+REM    0xC0000135  STATUS_DLL_NOT_FOUND    - thieu han mot DLL
+REM    0xC0000005  STATUS_ACCESS_VIOLATION - xung dot phan mem diet virus
+REM ---------------------------------------------------------------------
+if not "!PROBE_RC!"=="0" goto :probe_that_bai
+if not exist "%ACCELFILE%" goto :probe_that_bai
 
 set "HAS_WHPX=0"
 if exist "%ACCELFILE%" (
@@ -139,7 +157,44 @@ set "QEMU_RC=!errorlevel!"
 
 if "!QEMU_RC!"=="0" goto :lay_pid
 
-if /I not "%ACCEL%"=="whpx" goto :tthat_bai
+if /I not "%ACCEL%"=="whpx" goto :whpx_that_bai
+goto :tthat_bai
+
+:probe_that_bai
+echo.
+echo  ================================================================
+echo   [LOI] KHONG CHAY DUOC QEMU tren may nay.
+echo  ================================================================
+echo.
+echo   File : %QEMU_EXE%
+echo   Ma loi : !PROBE_RC!
+if "!PROBE_RC!"=="-1073741502" (
+    echo   Dich nghia: 0xC0000142 STATUS_DLL_INIT_FAILED
+    echo               Mot thu vien .dll da nap duoc nhung khoi tao that bai.
+)
+if "!PROBE_RC!"=="-1073741515" (
+    echo   Dich nghia: 0xC0000135 STATUS_DLL_NOT_FOUND
+    echo               Thieu mot thu vien .dll ma QEMU can.
+)
+if "!PROBE_RC!"=="-1073741819" (
+    echo   Dich nghia: 0xC0000005 STATUS_ACCESS_VIOLATION
+    echo               Xung dot voi phan mem bao mat / diet virus.
+)
+echo.
+echo   Cach xu ly (thu lan luot):
+echo     1. Windows Defender co the da CACH LY mot file .dll trong qemu\.
+echo        Mo Windows Security - Protection history - xem muc "Quarantined".
+echo        Neu thay file QEMU: chon Restore, roi them qemu\ vao Exclusions.
+echo     2. Giai nen LAI goi zip vao thu muc NGAN, KHONG DAU, vi du D:\LCOJ\HOST
+echo        (duong dan dai hoac co dau tieng Viet cung gay loi nap DLL).
+echo     3. Cai Microsoft Visual C++ Redistributable 2015-2022 (x64):
+echo        https://aka.ms/vs/17/release/vc_redist.x64.exe
+echo     4. Tam tat phan mem diet virus ben thu 3 roi chay lai.
+echo.
+echo   File chan doan: %STARTLOG%
+goto :ket_thuc
+
+:whpx_that_bai
 echo.
 echo  [CANH BAO] WHPX khong khoi dong duoc. Thu lai voi TCG...
 set "ACCEL=tcg"
