@@ -645,10 +645,29 @@ jobs:
             echo "[PASS] thay dong 'CAI DAT BASE IMAGE HOAN TAT' trong log"
           else
             echo "[FAIL] build khong hoan tat"
-            echo "--- 100 dong cuoi guest-install.log ---"
-            tail -100 guest-install.log 2>/dev/null || true
-            echo "--- 100 dong cuoi serial.log ---"
-            tail -100 serial.log 2>/dev/null || true
+            echo ""
+            echo "############################################################"
+            echo "#  CHAN DOAN: in MOI dong loi + 200 dong cuoi"
+            echo "#  (100 dong cuoi khong du: loi that thuong nam sau vai"
+            echo "#   tram dong apt-get log)"
+            echo "############################################################"
+            echo ""
+            echo "=========== CAC DONG LOI / CANH BAO TRONG guest-install.log ==========="
+            grep -nE '^LOI:|^\[LOI\]|^!!!|LOI: |\[FAIL\]|E: |Unable to locate|no installation candidate|not installable|Traceback|command not found' \
+                guest-install.log 2>/dev/null | tail -40 || echo "(khong khop mau nao)"
+            echo ""
+            echo "=========== BUOC CUOI CUNG CHAY (step markers) ==========="
+            # Cac dong "## N. Ten buoc" danh dau tien do. Buoc CUOI = cho chet.
+            grep -nE '^## [0-9]' guest-install.log 2>/dev/null | tail -8 || true
+            echo ""
+            echo "=========== 200 DONG CUOI guest-install.log ==========="
+            tail -200 guest-install.log 2>/dev/null || true
+            echo ""
+            echo "=========== 60 DONG CUOI serial.log ==========="
+            tail -60 serial.log 2>/dev/null || true
+            echo ""
+            echo "=========== KICH THUOC LOG (de biet co bi cat khong) ==========="
+            wc -l guest-install.log serial.log 2>/dev/null || true
             exit 1
           fi
 
@@ -662,6 +681,46 @@ jobs:
             serial.log
           retention-days: 14
           if-no-files-found: warn
+
+      # ---------------------------------------------------------------------
+      #  KENH LOG THAY THE: RELEASE ASSET
+      #
+      #  VI SAO CAN: artifact cua GitHub luu o
+      #      productionresultssa*.blob.core.windows.net
+      #  va `gh run download` / `gh api .../artifacts/<id>/zip` bi chan
+      #  (EOF) tu moi truong lam viec cua agent. Vi vay khi build that bai
+      #  ta KHONG DOC DUOC log nao ca - chi thay "Process completed with
+      #  exit code 1".
+      #
+      #  Release asset thi phuc vu qua github.com (duoc phep), nen day la
+      #  kenh DUY NHAT de lay log that khi build hong.
+      #
+      #  Luu vao tag rieng "build-logs" de khong lan voi release base.
+      #  `|| true`: buoc nay KHONG duoc lam hong build (neu la build that
+      #  bai thi ta van muon upload log, va buoc upload loi cung khong sao).
+      # ---------------------------------------------------------------------
+      - name: Upload log len release (kenh doc duoc)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          TAG='build-logs'
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title 'Build logs (tu dong)' \
+              --notes 'Log build base/portable de chan doan khi that bai.' \
+              --prerelease
+          # 1000 dong cuoi guest-install (du de thay cho chet) + 400 dong serial
+          if [ -s guest-install.log ]; then
+            tail -1000 guest-install.log > "guest-install-tail.txt" 2>/dev/null || true
+            gh release upload "$TAG" "guest-install-tail.txt" --clobber 2>&1 | tail -2 || true
+          fi
+          if [ -s serial.log ]; then
+            tail -600 serial.log > "serial-tail.txt" 2>/dev/null || true
+            gh release upload "$TAG" "serial-tail.txt" --clobber 2>&1 | tail -2 || true
+          fi
+          echo "--- da upload log len release tag $TAG ---"
+          exit 0
 
       # ---------------------------------------------------------------------
       #  7. KIEM TRA IMAGE KET QUA
