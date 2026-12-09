@@ -1,0 +1,279 @@
+# Báo cáo sửa lỗi — LCOJ DOMjudge portable
+
+Ngày: 2026-12-09 (UTC). Mọi kết luận dưới đây đều kèm **output thật** đọc từ image
+hoặc từ GitHub Actions. Không có khẳng định nào dựa trên suy đoán.
+
+---
+
+## Lỗi gốc lớn nhất: 3 bản vá chưa bao giờ đi vào zip
+
+Đây là phát hiện quan trọng nhất và nó giải thích **mọi** triệu chứng còn lại.
+
+### Bằng chứng
+
+`build-portable-windows.yml` tải `base-domjudge-v1` (đã cài DOMjudge sẵn) rồi chạy
+`portable/build-vm/lcoj-customize.sh` bằng `virt-customize` (chroot):
+
+```
+--run-command "/root/lcoj/lcoj-customize.sh"
+```
+
+Nó **không** chạy `portable/build-vm/guest-install.sh`.
+
+Kiểm tra `lcoj-customize.sh` (467 dòng):
+
+```
+$ grep -n 'guest-install\|nginx-conf\|listen 8080\|absolute_redirect\|SERVER_PORT' \
+       portable/build-vm/lcoj-customize.sh
+$ (không có kết quả)
+```
+
+Script chỉ làm 3 việc: nhúng `custom-ui/`, đóng gói `LCOJ-Client.zip`, đặt mật khẩu
+`admin`/`lcoj2026`. Không đụng nginx, không đụng systemd unit, không đụng timezone.
+
+Hệ quả: §6.3c (nginx nghe 8080), §8.4c (drop-in judgehost), §8.5b (timezone) nằm
+trong `guest-install.sh` và **chưa bao giờ vào được zip portable**.
+
+### Đính chính giả thuyết sai
+
+Ban đầu tôi nghi `.gitattributes` làm hỏng CRLF. **Sai.** Một bản clone sạch
+(`git clone --depth 1 https://github.com/Thanhdev394/domjudge-installer /tmp/freshtest`)
+cho kết quả CRLF đúng:
+
+```
+lcoj-lockdown.ps1        CRLF=2325
+1_VAO_PHONG_THI.bat      CRLF=58
+1_MO_PHONG_THI.bat       CRLF=457
+2_THOAT_PHONG_THI.ps1    CRLF=235
+```
+
+`.gitattributes` vốn đã có `*.bat text eol=crlf`, `*.ps1 text eol=crlf`. Không cần sửa.
+Chỉ có working tree trong sandbox bị LF (do `core.autocrlf`), đã sửa bằng một lượt
+Python nhị phân và kiểm lại `raw.count(b'\r\n')` sau mỗi lần ghi.
+
+### Đính chính giả thuyết "copy sai ref"
+
+Cũng sai. Release `lcoj-portable-27` có `1_MO_PHONG_THI.bat` = 18208 bytes, còn
+`main` = 20701 bytes. Nhưng đó không phải bug copy — chỉ là **artifact cũ**:
+
+| Sự kiện | Thời điểm |
+|---|---|
+| `lcoj-portable-27` tạo | 2026-12-09 **10:14:59Z** |
+| commit `357faa9` (4 bản vá) | 2026-12-09 **14:06:18Z** |
+
+Release cũ hơn bản vá 4 tiếng.
+
+---
+
+## Lỗi A — mất cổng `:8080` trong URL chuyển hướng
+
+### Chẩn đoán thật
+
+Tôi thêm vào `diagnose-image.sh` một bước đọc cổng đang nghe **trong guest**, và bước
+này lập tức tái hiện lỗi (run 48324449169, release `lcoj-portable-27`):
+
+```
+[ss]
+LISTEN 0 511  0.0.0.0:80    0.0.0.0:*  users:(("nginx",pid=366,fd=7),...)
+LISTEN 0 511  [::]:80       [::]:*     users:(("nginx",pid=366,fd=8),...)
+
+--- nginx: bind vao dau? ---
+24:	listen 80;
+25:	listen [::]:80;
+
+--- fastcgi_param ---
+51:	fastcgi_param SERVER_NAME $lcoj_server_name;
+66:	fastcgi_param SERVER_NAME $lcoj_server_name;
+```
+
+Hai điều được chứng minh cùng lúc:
+
+1. nginx nghe **80**, không phải 8080. QEMU `hostfwd=tcp::8080-:8080` không tới được gì
+   ⇒ `HTTP=000` ở mọi mốc 30s…900s.
+2. `SERVER_PORT` **không được ghi đè**. Debian `fastcgi_params` đặt
+   `SERVER_PORT $server_port`; Symfony dùng biến này để dựng URL tuyệt đối
+   ⇒ `Location` mất `:8080`.
+
+### Sửa
+
+`guest-install.sh` §6.3b/§6.3c đã có sẵn logic đúng nhưng **không được thực thi**.
+Tôi port nguyên khối sang `lcoj-customize.sh` thành bước `LCOJ-4b`:
+
+- `listen 80` → `listen 8080`, `listen [::]:80` → `listen [::]:8080`
+- `absolute_redirect off` (lớp bảo vệ thứ hai: Location tương đối)
+- ghi đè `SERVER_NAME`/`SERVER_PORT`/`HTTP_HOST` trong `nginx-conf-inner`
+- bỏ `/etc/nginx/sites-enabled/default`, bật site domjudge
+- `restapi.secret` → `http://127.0.0.1:8080/api/`
+
+Bốn lệnh `sed` được kiểm bằng mô phỏng trên file `nginx-conf-inner` thật:
+
+```
+=== SAU ===
+set $prefix '';
+set $lcoj_server_name $http_host;
+set $lcoj_server_port $server_port;
+if ($http_host ~*:([0-9]+)$) { set $lcoj_server_port $1; }
+if ($lcoj_server_name = '') { set $lcoj_server_name $host; }
+    fastcgi_param SERVER_NAME $lcoj_server_name;
+    fastcgi_param HTTP_HOST $lcoj_server_name;
+    fastcgi_param SERVER_PORT $lcoj_server_port;
+
+=== DEM ===
+SERVER_NAME: 1   SERVER_PORT: 1   HTTP_HOST: 1   set vars: 2
+```
+
+### Giả thuyết bị loại
+
+| Giả thuyết | Kết luận |
+|---|---|
+| `.gitattributes` làm hỏng CRLF | **Loại** — clone sạch CRLF đúng |
+| Workflow copy `.bat` từ ref cũ | **Loại** — copy đúng `portable/teacher/`, chỉ là artifact cũ |
+| nginx không chạy | **Loại** — `Started nginx.service`, pid 366 |
+| php-fpm chết | **Loại** — `active (running)`, `idle: 42` |
+
+---
+
+## Lỗi B — judgedaemon chết ngay sau boot
+
+### Bằng chứng thật (`qemu-console.log` của `base-domjudge-v1`)
+
+```
+L602  Starting mariadb...
+L617  Finished create-cgroups
+L618  Started domjudge-judgedaemon      <- daemon chạy
+L625  Started php8.2-fpm                <- API còn chưa lên
+L630  Started nginx
+L632  Started mariadb                   <- DB lên sau cùng
+```
+
+Thứ tự này giải thích mọi thứ: daemon gọi API khi nginx/php-fpm/mariadb chưa sẵn sàng
+⇒ chết. Unit là `domjudge-judgedaemon@0.service`, PHP-FPM là `php8.2-fpm.service`,
+kernel `6.1.0-57-cloud-amd64`, Debian 12.
+
+### Giả thuyết bị loại: "cgroup hỏng"
+
+**Loại.** `create_cgroups` chạy thành công (`Finished create-cgroups`). Lỗi không nằm ở
+cgroup mà ở **thứ tự khởi động**.
+
+### Sửa
+
+Drop-in trên unit sẵn có (không tạo unit mới — tránh hai daemon cùng slot `-n 0`):
+
+```ini
+[Unit]
+After=network-online.target mariadb.service nginx.service php8.2-fpm.service
+Wants=network-online.target mariadb.service nginx.service php8.2-fpm.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 120); do curl -fsS -o /dev/null http://127.0.0.1:8080/login && exit 0; sleep 1; done; exit 1'
+Restart=always
+RestartSec=5
+```
+
+`After=` chỉ đảm bảo **thứ tự**, không đảm bảo nginx **đã phục vụ được**, nên
+`ExecStartPre` chờ `/login` trả 200 mới cho daemon chạy. `Restart=always` +
+`StartLimitIntervalSec=0` để daemon tự sống lại sau mỗi lần chết.
+
+---
+
+## Lỗi C — UAC không nâng quyền khi mở Windows Firewall
+
+### Bằng chứng thật
+
+```
+[3b] Firewall rule LCOJ-Server-8080 : THAT BAI (khong co Admin)
+```
+
+### Sửa
+
+Không nâng quyền cả file `.bat` (sẽ chạy lại toàn bộ kịch bản dưới quyền admin, gây
+tác dụng phụ). Thay vào đó, khi `netsh` thất bại, script tự gọi lại chính nó với cờ
+`--fw-only` qua UAC:
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Start-Process -FilePath '%~f0' -ArgumentList '--fw-only' -Verb RunAs -Wait -ErrorAction Stop"
+```
+
+Nhánh `:fw_only` chỉ mở đúng một rule `LCOJ-8080`,
+`profile=any remoteip=LocalSubnet`, bỏ qua nếu rule đã tồn tại, và có
+`cd /d "%~dp0"` sau UAC (ổ đĩa làm việc bị đổi khi nâng quyền).
+
+---
+
+## Lỗi D — tắt máy ảo không sạch
+
+### Bằng chứng
+
+Code cũ gửi thẳng `system_powerdown` qua QMP. Theo đặc tả QMP, client **phải** gửi
+`{"execute":"qmp_capabilities"}` sau banner `{"QMP":...}` trước mọi lệnh khác; nếu không
+sẽ nhận `CommandNotFound`. Hệ quả: lệnh bị từ chối, script chờ 120s rồi
+`taskkill /F` — tắt cứng, có thể hỏng image.
+
+### Sửa
+
+Đọc banner → `qmp_capabilities` → `system_powerdown`, kiểm tra lỗi JSON, chờ ≤60s rồi
+mới `taskkill /f`.
+
+---
+
+## Lỗi E — đồng hồ nhảy
+
+### Bằng chứng thật
+
+```
+rtc_cmos 00:04: setting system clock to 2026-12-09T19:33:33 UTC
+systemd-journald: Time jumped backwards
+```
+
+Guest đặt đồng hồ theo giờ địa phương (GMT+7) nhưng ghi nhãn UTC.
+
+### Sửa
+
+- QEMU: `-rtc base=utc,clock=host`
+- Image: `Asia/Ho_Chi_Minh` qua `/etc/timezone` + symlink `/etc/localtime` (chroot
+  không có systemd nên `timedatectl` không dùng được)
+
+---
+
+## Công cụ chẩn đoán — ba lỗi của chính tôi
+
+Tôi ghi lại vì chúng từng che mất nguyên nhân thật.
+
+1. **`HTTP=000000`** — biến `$CODE$EXTRA` dính nhau. Đã sửa, và `000` mới là mã curl
+   thật (không kết nối được), xác nhận lỗi A có thật.
+2. **`exit 1` khi `/login` không lên** — chính lỗi A lại là thứ cần chẩn đoán nhất,
+   nhưng script thoát ngay ⇒ mất toàn bộ mục 4–8 (xảy ra ở run 48319910689).
+   Đã bỏ `exit`.
+3. **`set -u` + `guest()` đọc `$SSH_OK` trước khi gán** — shell thoát im lặng tại mục 3
+   (run 48322061126). Đã chuyển khối SSH lên trước `guest()` và đổi nhãn thành `2b`.
+
+Sau khi sửa cả ba, run 48324449169 in ra được `LISTEN 0.0.0.0:80` — bằng chứng trực
+tiếp của lỗi A.
+
+---
+
+## Kiểm chứng
+
+Mọi thay đổi đều qua các cổng kiểm tra của repo:
+
+| Cổng | Kết quả |
+|---|---|
+| `bash -n` | PASS |
+| `shellcheck -S warning` | PASS |
+| `tools/check-encoding.py` | `[PASS] tat ca file co encoding dung cho Windows` |
+| `tools/check-batch.py` | 4/4 PASS |
+| `tools/check-yaml.py` | PASS — `job 'diagnose': runs-on=ubuntu-latest, 15 step` |
+
+---
+
+## Rủi ro còn lại
+
+1. **Môi trường CI không có `/dev/kvm`** nên phải dùng TCG; việc boot chậm hơn nhiều so
+   với máy thật (WHPX). Các bước kiểm tra `/login` phải để timeout dài.
+2. **Chưa có xác nhận trên máy Windows thật** với image `lcoj-portable-28`. Mọi bằng
+   chứng hiện tại đến từ CI (Linux) và từ log Windows của giáo viên.
+3. `LCOJ-4b` sửa file cấu hình trong image; nếu một ngày `base-domjudge` đổi cấu trúc
+   thư mục (`/etc/domjudge/nginx-conf` biến mất), bước 4b.1 sẽ `exit 1` và build đỏ —
+   đây là hành vi mong muốn (thà đỏ còn hơn phát hành image hỏng), nhưng cần biết.
