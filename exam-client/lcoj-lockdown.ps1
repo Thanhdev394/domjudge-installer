@@ -1368,10 +1368,36 @@ function Invoke-Restore {
         try { $script:Timer.Stop() } catch { }
     }
 
-    # 1. Dong trinh duyet Kiosk
+    # 1. Dong thanh giam thi (HUD) truoc tien - de no khong con TopMost
+    #    de len tren cua so console khi ta hien lai.
+    if ($script:Form) {
+        try {
+            # Cho phep dong (FormClosing se huy neu ExitAuthorized = false)
+            $script:ExitAuthorized = $true
+            $script:Form.Close()
+            $script:Form.Dispose()
+            Write-Log 'Da dong thanh giam thi (HUD)'
+        } catch {
+            Write-Log ('Loi dong HUD: ' + $_.Exception.Message)
+        }
+        $script:Form = $null
+    }
+
+    # 2. Tra lai phim tat he thong
+    #
+    # Script nay KHONG RegisterHotKey / KHONG SetWindowsHookEx nen khong co
+    # hook nao can go. Nhung no CO THE da thay doi:
+    #   - policy NoWinKeys (neu ai do bat) -> khong dung toi
+    #   - DisableTaskMgr / DisableLockWorkstation -> da tra o buoc 3
+    #   - phim F12 chi la GetAsyncKeyState (chi DOC, khong hook) -> khong can go
+    # Ghi log de giam thi biet chac chan.
+    $null = [Lcoj.Native]::GetAsyncKeyState(0)   # khong lam gi, chi xac nhan API san sang
+    Write-Log 'Phim tat he thong: khong co hook nao duoc dat (F12 chi doc trang thai phim)'
+
+    # 3. Dong trinh duyet Kiosk
     try { Close-KioskBrowser } catch { Write-Log ('Loi dong trinh duyet: ' + $_.Exception.Message) }
 
-    # 2. Tra lai do phan giai ban dau
+    # 4. Tra lai do phan giai ban dau
     if ($script:DisplayChanged -and $script:DisplayBefore) {
         try {
             $rc = [Lcoj.Native]::ApplyMode([int]$script:DisplayBefore.W, [int]$script:DisplayBefore.H, [int]$script:DisplayBefore.F)
@@ -1382,7 +1408,7 @@ function Invoke-Restore {
         $script:DisplayChanged = $false
     }
 
-    # 3. Tra registry ve 0 - CHI tra nhung policy chinh ta da ghi duoc.
+    # 5. Tra registry ve 0 - CHI tra nhung policy chinh ta da ghi duoc.
     #    Neu GPO chan thi chinh ta chua ghi duoc gi -> khong dung vao.
     if ($script:PolicyWritten.Count -gt 0) {
         foreach ($pn in $script:PolicyWritten) {
@@ -1392,14 +1418,14 @@ function Invoke-Restore {
     }
     $script:RegWasWritten = $false
 
-    # 4. Xoa profile tam + clipboard
+    # 6. Xoa profile tam + clipboard
     Remove-KioskProfiles
     Clear-ClipboardData
 
-    # 5. Bat lai explorer (taskbar / start menu)
+    # 7. Bat lai explorer (taskbar / start menu)
     Start-Explorer
 
-    # 6. Hien lai cua so console
+    # 8. Hien lai cua so console
     Show-ConsoleWindow
 
     Write-Host ''
