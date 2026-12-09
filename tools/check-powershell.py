@@ -111,11 +111,119 @@ def check_csharp(ps_path: str) -> int:
     return 1
 
 
+# ============================================================ BIEN CHUA KHAI BAO
+# Lop loi da lam hong ban 19: Invoke-SystemCheck tra ve
+#     Browser = $browser
+# nhung trong function chi co $browserInfo. PowerShell khong co StrictMode nen
+# bien la -> $null, khong bao loi. Ket qua: bang kiem tra in [PASS] cho
+# "Trinh duyet mac dinh -> brave.exe", roi dong 1293 nhan $null va chan hoc
+# sinh voi "Khong co trinh duyet de mo phong thi."
+#
+# Rule nay tim bien duoc DOC ma khong duoc GAN trong cung function.
+
+PS_AUTO = {
+    # bien tu dong cua PowerShell
+    "_", "args", "input", "this", "matches", "psitem", "pscmdlet",
+    "psboundparameters", "error", "host", "stacktrace", "lastexitcode",
+    "pshome", "pwd", "pid", "null", "true", "false", "myinvocation",
+    "executioncontext", "nestedpromptlevel", "psculture", "psuiculture",
+    "psversiontable", "shellid", "home", "profile", "islinux", "ismacos",
+    "iswindows", "iscoreclr", "outputencoding", "erroractionpreference",
+    "progresspreference", "warningpreference", "verbosepreference",
+    "debugpreference", "informationpreference", "confirmpreference",
+    "whatifpreference", "scriptname", "ofs",
+    # scope / drive
+    "script", "global", "local", "private", "env", "function", "variable",
+    # tham so cua Register-ObjectEvent: param($sender, $e) khai bao trong
+    # scriptblock long ben trong nen bo quet co ban khong thay.
+    "sender", "e", "eventargs", "event",
+}
+
+
+def _split_functions(src):
+    """Tra ve {ten: (than, dong_bat_dau)} cho tung function."""
+    out = {}
+    for m in re.finditer(r"^function\s+([\w\-]+)\s*\{", src, re.M):
+        name = m.group(1)
+        start = m.end()
+        depth = 1
+        i = start
+        while i < len(src) and depth > 0:
+            if src[i] == "{":
+                depth += 1
+            elif src[i] == "}":
+                depth -= 1
+            i += 1
+        line0 = src[: m.start()].count("\n") + 1
+        out[name] = (src[start:i - 1], line0)
+    return out
+
+
+def check_undeclared_vars(ps_path: str) -> int:
+    src = open(ps_path, encoding="utf-8").read()
+
+    # Script-level param() -> bien dung chung, moi function deu doc duoc.
+    script_params = set()
+    pm = re.search(r"\[CmdletBinding\(\)\]\s*param\s*\((.*?)\)", src, re.S)
+    if not pm:
+        pm = re.search(r"^param\s*\((.*?)\)", src, re.S | re.M)
+    if pm:
+        script_params = set(re.findall(r"\$(\w+)", pm.group(1)))
+
+    problems = []
+    for fname, (body, line0) in _split_functions(src).items():
+        # bo comment
+        b = re.sub(r"(?m)^\s*#.*$", "", body)
+        b = re.sub(r"<#.*?#>", "", b, flags=re.S)
+
+        declared = set(script_params)
+        own = re.search(r"param\s*\((.*?)\)", b, re.S | re.I)
+        if own:
+            declared |= set(re.findall(r"\$(\w+)", own.group(1)))
+
+        assigned = set(re.findall(r"\$(\w+)\s*(?:=(?!=)|\+=|-=|\*=|/=|%=)", b))
+        assigned |= set(re.findall(r"\[ref\]\s*\$(\w+)", b))
+        assigned |= set(re.findall(r"foreach\s*\(\s*\$(\w+)", b))
+        assigned |= set(re.findall(r"param\s*\([^)]*\$(\w+)", b, re.S))
+
+        # bien $script:X / $global:X -> X nam ngoai pham vi kiem tra
+        scoped = set(re.findall(r"\$(?:script|global|local|private|env|function|variable):(\w+)", b, re.I))
+
+        # So khop KHONG phan biet hoa/thuong ($Matches, $PID, $Host...).
+        read = {v.lower() for v in re.findall(r"(?<![:\w])\$(\w+)", b)}
+        assigned = {v.lower() for v in assigned}
+        declared = {v.lower() for v in declared}
+        scoped = {v.lower() for v in scoped}
+        # loai bo nhung bien da co scope prefix
+        missing = read - assigned - declared - PS_AUTO - scoped
+
+        if missing:
+            rel = line0
+            for v in sorted(missing):
+                # tim dong thuc te
+                for k, ln in enumerate(b.splitlines()):
+                    if re.search(r"\$" + re.escape(v) + r"\b", ln) and not re.match(r"\s*#", ln):
+                        rel = line0 + k + 1
+                        break
+                problems.append((rel, fname, v))
+
+    print("  [undeclared-vars] quet bien doc ma khong gan")
+    if not problems:
+        print("    [PASS] khong co bien chua khai bao")
+        return 0
+
+    print(f"    [FAIL] {len(problems)} bien chua khai bao:")
+    for line, fn, var in problems:
+        print(f"      dong ~{line}: ${var} trong {fn}() -> se la $null")
+    return 1
+
+
 def main() -> int:
     rc = 0
     for path in sys.argv[1:]:
         rc |= check_ps(path)
         rc |= check_csharp(path)
+        rc |= check_undeclared_vars(path)
         print()
     return rc
 

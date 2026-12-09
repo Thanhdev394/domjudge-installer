@@ -819,7 +819,11 @@ function Invoke-SystemCheck {
 
     return New-Object psobject -Property @{
         Failures = $failures
-        Browser  = $browser
+        # Dung $browserInfo (ket qua cua Get-DefaultBrowserInfo o buoc 7).
+        # Truoc day ghi $browser - bien nay KHONG ton tai trong scope ->
+        # $null -> buoc 1289 bao "Khong co trinh duyet" va chan hoc sinh,
+        # du bang kiem tra ngay tren man hinh da in [PASS] voi brave.exe.
+        Browser  = $browserInfo
         Ide      = $ide
     }
 }
