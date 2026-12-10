@@ -1382,38 +1382,19 @@ old = """            } elseif ($entity->getAssetFile($assetProperty)) {
             }"""
 
 new = """            } elseif ($entity->getAssetFile($assetProperty)) {
-                // LCOJ_ASSET_GUARD: assetPath() co the tra null khi externalid
-                // chua duoc sinh (no chay postPersist, sau updateAssets).
-                // Copy toi null se ghi vao "/.png" o goc filesystem.
+                // LCOJ_ASSET_GUARD: assetPath() tra null khi externalid chua
+                // duoc sinh (ExternalIdAssigner chay postPersist, SAU
+                // updateAssets). copy(..., null) se ghi vao "/.png" o goc
+                // filesystem. O day CHI can: neu dich khong hop le thi bo qua
+                // viec copy - khong sua entity (sua entity trong luc dang
+                // duoc Doctrine quan ly se sinh UPDATE ngoai y muon va lam
+                // request 500). Anh se duoc tao o lan upload sau, khi
+                // externalid da co.
                 $assetPath = $assetPaths[$entity->getAssetFile($assetProperty)->getMimeType()] ?? null;
-                if ($assetPath === null || $assetPath === '' || basename($assetPath) === '.png') {
-                    // Uu tien externalid; neu chua co thi lay affilid that tu
-                    // entity (affiliation da duoc flush boi saveEntity truoc do
-                    // trong mot so luong, hoac con null -> dung ten tam on dinh).
-                    $id = method_exists($entity, 'getExternalid')
-                        ? (string)($entity->getExternalid() ?? '')
-                        : '';
-                    if ($id === '' && method_exists($entity, 'getAffilid')) {
-                        $affilid = $entity->getAffilid();
-                        if ($affilid !== null) {
-                            $id = 'dj-' . $affilid;
-                            // Ghi lai externalid de buoc hien thi tim thay file
-                            if (method_exists($entity, 'setExternalid')) {
-                                $entity->setExternalid($id);
-                            }
-                        }
-                    }
-                    if ($id === '' || $id === 'dj-') {
-                        $id = 'lcoj-logo-' . substr(sha1(spl_object_id($entity) . microtime()), 0, 12);
-                    }
-                    $assetPath = $this->dj->getDomjudgeWebappDir()
-                        . '/public/images/affiliations/' . $id . '.png';
+                if ($assetPath !== null && $assetPath !== ''
+                        && is_string($assetPath) && basename($assetPath) !== '.png') {
+                    $fs->copy($entity->getAssetFile($assetProperty)->getRealPath(), $assetPath);
                 }
-                $assetDir = dirname($assetPath);
-                if (!is_dir($assetDir)) {
-                    mkdir($assetDir, 0775, true);
-                }
-                $fs->copy($entity->getAssetFile($assetProperty)->getRealPath(), $assetPath);
             }"""
 
 if old not in src:
