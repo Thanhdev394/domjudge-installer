@@ -734,7 +734,13 @@ DBQ() {
     mysql --socket="$DB_SOCKET" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" "$@"
 }
 
-DBQ <<'SQL_CONTEST' 2>/dev/null || true
+# Chan doan: in thong tin ket noi THAT truoc khi INSERT de biet neu fail
+echo "     DB: socket=$DB_SOCKET user=$DB_USER db=$DB_NAME"
+DB_PROBE=$(DBQ -N -B -e "SELECT CONCAT('ok ', VERSION(), ' db=', DATABASE());" 2>&1 || true)
+echo "     probe: ${DB_PROBE}"
+DB_TABLES=$(DBQ -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_name IN ('contest','problem','team','testcase','testcase_content','executable','language');" 2>&1 || echo "?")
+echo "     so bang can thiet tim thay: ${DB_TABLES}/7"
+SQL_ERR=$(DBQ 2>&1 <<'SQL_CONTEST'
 INSERT INTO contest
     (externalid, name, shortname,
      activatetime, starttime, endtime,
@@ -751,6 +757,8 @@ SELECT 'lcoj-smoke-contest', 'LCOJ Smoke Contest', 'lcojsmoke',
 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM contest WHERE externalid = 'lcoj-smoke-contest');
 SQL_CONTEST
+) || true
+[ -n "$SQL_ERR" ] && echo "  [SQL contest] $SQL_ERR"
 
 SMOKE_CID=$(DBQ -N -B -e "SELECT cid FROM contest WHERE externalid='lcoj-smoke-contest' LIMIT 1;" 2>/dev/null || echo "")
 if [ -n "$SMOKE_CID" ]; then
@@ -759,19 +767,19 @@ else
     echo "  [CANH BAO] khong tao duoc contest smoke" >&2
 fi
 
-DBQ <<'SQL_CAT' 2>/dev/null || true
+DBQ <<'SQL_CAT' || echo "  [SQL sql_cat] loi khi insert"
 INSERT INTO team_category (categoryid, name, sortorder, color, visible)
 SELECT 90, 'LCOJ Smoke', 90, '#000000', 1 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM team_category WHERE categoryid = 90);
 SQL_CAT
 
-DBQ <<'SQL_TEAM' 2>/dev/null || true
+DBQ <<'SQL_TEAM' || echo "  [SQL sql_team] loi khi insert"
 INSERT INTO team (teamid, externalid, name, categoryid, enabled)
 SELECT 90, 'lcoj-smoke-team', 'LCOJ Smoke Team', 90, 1 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM team WHERE teamid = 90);
 SQL_TEAM
 
-DBQ <<'SQL_PROB' 2>/dev/null || true
+DBQ <<'SQL_PROB' || echo "  [SQL sql_prob] loi khi insert"
 INSERT INTO problem (probid, externalid, name, timelimit, memlimit, outputlimit,
                      special_run, special_compare)
 SELECT 90, 'lcoj-smoke', 'LCOJ Smoke A+B', 5, 262144, 4096,
@@ -779,7 +787,7 @@ SELECT 90, 'lcoj-smoke', 'LCOJ Smoke A+B', 5, 262144, 4096,
 WHERE NOT EXISTS (SELECT 1 FROM problem WHERE probid = 90);
 SQL_PROB
 
-DBQ <<'SQL_CP' 2>/dev/null || true
+DBQ <<'SQL_CP' || echo "  [SQL sql_cp] loi khi insert"
 INSERT INTO contestproblem (cid, probid, shortname, points, allow_submit, allow_judge, color)
 SELECT c.cid, 90, 'A', 1, 1, 1, '#4b4bff'
 FROM contest c WHERE c.externalid = 'lcoj-smoke-contest'
@@ -787,18 +795,20 @@ FROM contest c WHERE c.externalid = 'lcoj-smoke-contest'
 SQL_CP
 
 # testcase: ten cot la "rank" (khong phai ranknumber), KHONG co orig_input_filename
-DBQ <<'SQL_TC' 2>/dev/null || true
+DBQ <<'SQL_TC' || echo "  [SQL sql_tc] loi khi insert"
 INSERT INTO testcase (testcaseid, probid, rank, description, sample)
 SELECT 90, 90, 1, 'lcoj smoke 1', 1 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM testcase WHERE testcaseid = 90);
 SQL_TC
 
 # Noi dung testcase: bang testcase_content, PK la testcaseid
-DBQ <<'SQL_TCC' 2>/dev/null || true
+SQL_ERR2=$(DBQ 2>&1 <<'SQL_TCC'
 INSERT INTO testcase_content (testcaseid, input, output)
 SELECT 90, '2 3', '5' FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM testcase_content WHERE testcaseid = 90);
 SQL_TCC
+) || true
+[ -n "$SQL_ERR2" ] && echo "  [SQL testcase_content] $SQL_ERR2"
 
 # md5sum phai khop noi dung that (tinh bang printf, khong co newline thua)
 SMOKE_MD5_IN=$(printf '2 3' | md5sum | cut -d' ' -f1)
