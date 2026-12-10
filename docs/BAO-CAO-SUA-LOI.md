@@ -312,6 +312,59 @@ Bài học: khi log CI không đọc được, phải **ghi chẩn đoán vào f
 
 ---
 
+## Lỗi trên máy Windows thật: QEMU thoát ngay khi khởi động
+
+Bản 38 PASS smoke test CI nhưng **chết trên máy giáo viên**. Log thật:
+
+```
+[3b] Firewall rule LCOJ-Server-8080 : OK
+ACCEL: whpx        QEMU_ACCEL: -accel whpx        QEMU_CPU: -cpu host
+ARGS : -accel whpx -cpu host -smp 4 -m 3072
+START_RC: 0
+[LOI] sau 8 giay khong thay qemu-system-x86_64.exe
+```
+
+`START_RC: 0` nghĩa là lệnh `start` **thành công** — Windows đã nhận lệnh. QEMU chết **bên trong**. Đây không phải lỗi nạp DLL (lỗi DLL cho `START_RC` = `0xC0000142` = `-1073741502`).
+
+### Nguyên nhân
+
+```
+-monitor tcp:127.0.0.1:4444,server,nowait
+-qmp     tcp:127.0.0.1:4444,server,nowait
+```
+
+`-monitor` bind `4444` thành công; `-qmp` bind lại **cùng cổng** → thất bại → QEMU thoát ngay, trước khi kịp ghi một dòng nào vào `qemu-console.log`.
+
+Thêm: `-qmp` hardcode `4444` thay vì `%MONPORT%`; và nhánh TCG dùng `-cpu max,svm=off` (`svm` là property CPU AMD, QEMU có thể từ chối).
+
+### Vì sao smoke test bỏ lọt
+
+Smoke test boot VM bằng **lệnh của riêng nó** — không có `-monitor`, không có `-qmp`. Nó kiểm chứng được image (nginx 8080, /login 200, drop-in) nhưng **không kiểm chứng lệnh trong `.bat`**. Hai thứ đó là hai mã nguồn khác nhau.
+
+Đây là bài học: *kiểm thử phải chạy đúng cấu hình sẽ giao cho người dùng, không phải cấu hình tương đương tự viết.*
+
+### Sửa
+
+Bỏ `-monitor` (không còn tác dụng, chính nó chiếm cổng), một cổng QMP duy nhất dùng `%MONPORT%`, `-cpu max` thay `-cpu max,svm=off`. Thêm chẩn đoán in 20 dòng cuối `qemu-console.log` khi QEMU chết sớm.
+
+### Cổng chặn mới
+
+`Kiem tra lenh QEMU trong 1_MO_PHONG_THI.bat` — trích **chính lệnh trong `.bat`** rồi kiểm 7 điều: không đối số nào cùng bind một cổng, `-qmp` dùng biến không hardcode, không có cả `-monitor` lẫn `-qmp`, `-cpu` không chứa `svm`, `hostfwd` nghe `0.0.0.0` và `PORT=8080`, có `-rtc base=utc,clock=host`, và file là ASCII/CRLF/không BOM.
+
+Đã chứng minh nó bắt được lỗi cũ bằng cách tái tạo file bản 38:
+
+```
+[FAIL] CONG 4444 bi 3 doi so cung bind: -monitor(...), -qmp(...), -qmp(...)
+[FAIL] -qmp hardcode cong so, phai dung %MONPORT%
+[FAIL] co CA -monitor va -qmp: chi can mot, thua se chiem cong
+```
+
+### Bằng chứng
+
+`lcoj-portable-39`: build **thành công**, smoke PASS, cổng kiểm tra mới PASS, zip 899.49 MB.
+
+---
+
 ## Rủi ro còn lại
 
 1. **Môi trường CI không có `/dev/kvm`** nên phải dùng TCG; việc boot chậm hơn nhiều so
