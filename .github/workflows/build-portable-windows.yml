@@ -1116,8 +1116,38 @@ jobs:
           done
 
           if [ "$JH_OK" -ne 1 ]; then
-            echo "[FAIL] judgehost KHONG check-in qua API trong 60s"
+            echo "[FAIL] judgehost KHONG check-in qua API"
             echo "API response: ${JH_JSON:-(empty)}"
+            # Doc log THAT cua daemon trong guest TRUOC khi thoat: day la bang
+            # chung duy nhat cho biet vi sao daemon khong register (thieu
+            # restapi.secret? sai mat khau DB? khong doc duoc file?).
+            echo ">>> doc journalctl + log judgehost trong guest..."
+            kill "$QPID" 2>/dev/null || true
+            sleep 3
+            kill -9 "$QPID" 2>/dev/null || true
+            QPID=""
+            JH_DUMP="$SMOKE/judgehost.log"
+            : > "$JH_DUMP"
+            for tgt in /var/log/domjudge/judgehost/judge.log /var/log/domjudge/judgedaemon.log; do
+              {
+                echo "===== $tgt ====="
+                virt-cat -a "$IMG" "$tgt" 2>&1 | tail -60
+              } >> "$JH_DUMP" 2>&1 || true
+            done
+            {
+              echo "===== /etc/domjudge/restapi.secret (da che mat khau) ====="
+              virt-cat -a "$IMG" /etc/domjudge/restapi.secret 2>&1 \
+                | awk 'NF>=4 {printf "%s %s %s %s\n", $1, $2, $3, "***"; next} {print}'
+              echo "===== /opt/domjudge/judgehost/etc/restapi.secret (da che mat khau) ====="
+              virt-cat -a "$IMG" /opt/domjudge/judgehost/etc/restapi.secret 2>&1 \
+                | awk 'NF>=4 {printf "%s %s %s %s\n", $1, $2, $3, "***"; next} {print}'
+              echo "===== quyen + ton tai ====="
+              virt-ls -l -a "$IMG" /etc/domjudge 2>&1 | grep -i restapi || echo "(khong co trong /etc/domjudge)"
+              virt-ls -l -a "$IMG" /opt/domjudge/judgehost/etc 2>&1 | grep -i restapi || echo "(khong co trong /opt/domjudge/judgehost/etc)"
+            } >> "$JH_DUMP" 2>&1 || true
+            echo ">>>>>>>>>> LOG JUDGEHOST <<<<<<<<<<"
+            tail -80 "$JH_DUMP" 2>/dev/null | tr -d '\r' || true
+            echo ">>>>>>>>>> HET LOG <<<<<<<<<<"
             { echo "FAIL_STAGE=judgehost-not-checked-in"
               echo "judgehosts_api=${JH_JSON:-(empty)}"
               echo "console_judgedaemon_started=$(grep -c 'Started.*domjudge-judgedaemon' "$CONSOLE" 2>/dev/null || true)"
@@ -1125,6 +1155,9 @@ jobs:
               echo "console_judgedaemon_error=$(grep -ciE 'judgedaemon.*(error|fail|cannot|refused|denied)' "$CONSOLE" 2>/dev/null || true)"
               echo "--- cac dong judgedaemon trong console ---"
               grep -iE 'judgedaemon' "$CONSOLE" 2>/dev/null | tail -15 | tr -d '\r'
+              echo ""
+              echo "--- log judgehost trong guest ---"
+              tail -100 "$JH_DUMP" 2>/dev/null | tr -d '\r' || echo "(khong doc duoc)"
             } > "$SMOKE/smoke-summary.txt"
             exit 1
           fi
