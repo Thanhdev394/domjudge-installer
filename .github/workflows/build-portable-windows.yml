@@ -1371,6 +1371,16 @@ jobs:
               virt-ls -l -a "$IMG" /usr/share/domjudge/webapp/public 2>&1 | grep -i image || echo "(khong co)"
               echo "===== nginx root/alias ====="
               virt-cat -a "$IMG" /etc/nginx/sites-enabled/domjudge 2>&1 | grep -nE 'root|alias|location' | head -25
+              echo "===== PHP-FPM log (exception THAT cua 500) ====="
+              for f in /var/log/fpm-php.domjudge.log /var/log/php8.2-fpm.log \
+                       /var/log/domjudge/webapp.log; do
+                {
+                  echo "--- $f ---"
+                  virt-cat -a "$IMG" "$f" 2>&1 | tail -40
+                } >> "$AFF_DUMP" 2>&1 || true
+              done
+              echo "===== journal: PHP / Symfony loi ====="
+              virt-log -a "$IMG" 2>&1 | grep -iE 'php|symfony|fatal|uncaught|exception|assetupdate' | tail -50 || true
             } >> "$AFF_DUMP" 2>&1 || true
             {
               echo "FAIL_STAGE=affiliation-upload-failed"
