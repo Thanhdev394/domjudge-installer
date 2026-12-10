@@ -1082,11 +1082,19 @@ jobs:
 
           # --- S4. Judgehost check-in that qua API (/api/v4/judgehosts) ---
           echo ""
-          echo "=== [S4] judgehost check-in that qua API (< 60s) ==="
+          echo "=== [S4] judgehost check-in that qua API (< 180s) ==="
+          # 180s chu khong phai 60s: ExecStartPre cua drop-in cho /login toi
+          # 120 lan, roi daemon moi chay va phai goi API register. Tren runner
+          # TCG cham, 60s (ban cu) khong du -> bao "judgehosts_api=[]" gia.
           JH_OK=0
           JH_JSON=""
-          for i in $(seq 1 30); do
+          JH_ALL=""
+          for i in $(seq 1 60); do
             JH_JSON=$(curl -fsS -m 5 -u "admin:lcoj2026" "http://127.0.0.1:18080/api/v4/judgehosts" 2>/dev/null || true)
+            JH_ALL="$JH_JSON"
+            if [ $((i % 15)) -eq 0 ]; then
+              echo ">>>   ... ${i}x2s  api=$(printf '%s' "$JH_JSON" | head -c 300)"
+            fi
             if [ -n "$JH_JSON" ]; then
               if /usr/bin/python3 - "$JH_JSON" <<'PYJH'
           import json, sys
@@ -1114,6 +1122,11 @@ jobs:
             echo "API response: ${JH_JSON:-(empty)}"
             { echo "FAIL_STAGE=judgehost-not-checked-in"
               echo "judgehosts_api=${JH_JSON:-(empty)}"
+              echo "console_judgedaemon_started=$(grep -c 'Started.*domjudge-judgedaemon' "$CONSOLE" 2>/dev/null || true)"
+              echo "console_judgedaemon_target=$(grep -c 'Reached target.*judgedaemons' "$CONSOLE" 2>/dev/null || true)"
+              echo "console_judgedaemon_error=$(grep -ciE 'judgedaemon.*(error|fail|cannot|refused|denied)' "$CONSOLE" 2>/dev/null || true)"
+              echo "--- cac dong judgedaemon trong console ---"
+              grep -iE 'judgedaemon' "$CONSOLE" 2>/dev/null | tail -15 | tr -d '\r'
             } > "$SMOKE/smoke-summary.txt"
             exit 1
           fi
