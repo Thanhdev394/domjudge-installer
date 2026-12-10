@@ -1250,19 +1250,17 @@ jobs:
           add_html = add_resp.read().decode("utf-8", "ignore")
           print("GET /jury/affiliations/add -> HTTP", add_resp.status,
                 "URL:", add_resp.geturl(), "bytes:", len(add_html))
+          # DOMjudge 9.0.2 KHONG dung CSRF cho form affiliation:
+          #   - framework.yaml khong bat csrf_protection
+          #   - TeamAffiliationType khong co csrf_token_id
+          #   - grep csrf toan webapp: chi thay o form dang nhap
+          # Bat buoc phai co token = moi lan build deu fail sai huong.
           m_tok = re.search(r'name="team_affiliation\[_token\]"[^>]*value="([^"]+)"', add_html)
           if not m_tok:
               m_tok = re.search(r'value="([^"]+)"[^>]*name="team_affiliation\[_token\]"', add_html)
-          if not m_tok:
-              # Dump de biet trang that su la gi (form ten khac? loi 500? redirect?)
-              print("--- 2500 ky tu dau cua trang /jury/affiliations/add ---")
-              print(add_html[:2500])
-              print("--- cac input[name] tim thay ---")
-              print(sorted(set(re.findall(r'name="([^"]+)"', add_html))))
-              print("--- cac <input type=file> ---")
-              print(re.findall(r'<input[^>]*type="file"[^>]*>', add_html))
-              raise RuntimeError("Khong tim thay team_affiliation[_token] o /jury/affiliations/add")
-          aff_tok = m_tok.group(1)
+          aff_tok = m_tok.group(1) if m_tok else ""
+          print("CSRF team_affiliation[_token]:",
+                ("co = " + aff_tok[:12] + "...") if aff_tok else "KHONG CO (dung nhu DOMjudge 9.0.2)")
 
           # Tim ten field upload logo (co type="file")
           m_file = re.search(r'<input[^>]*type="file"[^>]*name="([^"]+)"', add_html)
@@ -1285,7 +1283,8 @@ jobs:
 
           add_field("team_affiliation[shortname]", "LCOJTEST")
           add_field("team_affiliation[name]", "Truong THPT Smoke Test")
-          add_field("team_affiliation[_token]", aff_tok)
+          if aff_tok:
+              add_field("team_affiliation[_token]", aff_tok)
           if 'team_affiliation[comments]' in add_html:
               add_field("team_affiliation[comments]", "Smoke test logo upload")
 
