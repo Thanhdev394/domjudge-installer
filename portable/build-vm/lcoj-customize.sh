@@ -833,6 +833,10 @@ TimeoutStartSec=150
 ExecStartPre=/bin/sh -c 'for i in \$\$(seq 1 120); do code=\$\$(curl -s -o /dev/null -w "%%{http_code}" -m 3 http://127.0.0.1:${LCOJ_WEB_PORT}/login || true); [ "\$\$code" = "200" ] && exit 0; sleep 1; done; exit 1'
 Restart=always
 RestartSec=5
+# Ghi ca ra console (serial) de khi QEMU bi kill van con dau vet trong
+# file -serial, khong phu thuoc vao journald flush.
+StandardOutput=journal+console
+StandardError=journal+console
 DROPIN_EOF
 
 if [ ! -s "${JD_DROPIN_DIR}/override.conf" ]; then
@@ -1025,7 +1029,17 @@ chmod -R 775 /var/log/domjudge 2>/dev/null || true
 echo "  [OK] /var/log/domjudge: $(stat -c '%U:%G %a' /var/log/domjudge 2>/dev/null || echo '?')"
 echo "  [OK] /var/log/journal : $(stat -c '%U:%G %a' /var/log/journal 2>/dev/null || echo '?') (persistent)"
 
-# restart 1 lan de journald chuyen ngay sang persistent storage
+# Ep journald ghi xuong dia moi 1 giay. Mac dinh journald chi copy tu
+# /run (volatile) sang /var/log/journal khi rotate (5 phut) hoac tat may sach.
+# Smoke QEMU bi kill nen khong bao gio flush -> mat het log.
+safe_mkdir /etc/systemd/journald.conf.d
+cat > /etc/systemd/journald.conf.d/lcoj.conf <<'JRLEOF'
+[Journal]
+Storage=persistent
+SyncIntervalSec=1
+Seal=no
+JRLEOF
+echo "  [OK] journald: Storage=persistent, SyncIntervalSec=1"
 systemctl restart systemd-journald >/dev/null 2>&1 || true
 
 # Don lai cache Symfony prod sau khi kiem tra/va PHP

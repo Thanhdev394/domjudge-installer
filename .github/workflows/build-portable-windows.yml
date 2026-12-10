@@ -1167,7 +1167,19 @@ jobs:
               grep -iE 'judgedaemon' "$CONSOLE" 2>/dev/null | tail -15 | tr -d '\r'
               echo ""
               echo "--- log judgehost trong guest ---"
-              tail -100 "$JH_DUMP" 2>/dev/null | tr -d '\r' || echo "(khong doc duoc)"
+              tail -60 "$JH_DUMP" 2>/dev/null | tr -d '\r' || echo "(khong doc duoc)"
+              echo ""
+              echo "--- console: dong co dau hieu loi/daemon ---"
+              if [ -n "${CONSOLE:-}" ] && [ -f "$CONSOLE" ]; then
+                echo "(tong $(wc -l < "$CONSOLE") dong)"
+                grep -inE 'judgedaemon|judgehost|restapi|Unauthorized|refused|denied|cannot|Fatal|error|failed|exception|Fatal error' \
+                  "$CONSOLE" 2>/dev/null | tr -d '\r' | tail -60 || echo "(khong khop)"
+                echo ""
+                echo "--- console: 25 dong cuoi ---"
+                tail -25 "$CONSOLE" 2>/dev/null | tr -d '\r'
+              else
+                echo "(khong doc duoc console: CONSOLE=${CONSOLE:-unset})"
+              fi
             } > "$SMOKE/smoke-summary.txt"
             exit 1
           fi
