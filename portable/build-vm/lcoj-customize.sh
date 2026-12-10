@@ -1008,15 +1008,25 @@ else
     echo "  [CANH BAO] khong thay $AFF_CTRL" >&2
 fi
 
-# Thu muc log judgehost: daemon ghi judge.log vao day. Trong image nay
-# /var/log/domjudge KHONG ton tai -> khong co dau vet khi daemon chet.
+# Nhat ky ben vung: judgedaemon ghi log ra stdout -> journald. Tren Debian,
+# journald mac dinh la VOLATILE (/run/log/journal) nen khi may tat la mat sach
+# dau vet. Bat persistent storage de lan sau con doc duoc loi that.
 JD_LOG_USER="${JD_RUN_USER:-domjudge}"
 safe_mkdir /var/log/domjudge/judgehost
+safe_mkdir /var/log/journal
+chown root:systemd-journal /var/log/journal 2>/dev/null || chown root:root /var/log/journal 2>/dev/null || true
+chmod 2755 /var/log/journal 2>/dev/null || true
+# systemd-tmpfiles se dat quyen dung chuan (root:systemd-journal 2755)
+systemd-tmpfiles --create --prefix /var/log/journal >/dev/null 2>&1 || true
 if id "$JD_LOG_USER" >/dev/null 2>&1; then
     chown -R "${JD_LOG_USER}:${JD_RUN_GROUP:-$JD_LOG_USER}" /var/log/domjudge 2>/dev/null || true
 fi
 chmod -R 775 /var/log/domjudge 2>/dev/null || true
 echo "  [OK] /var/log/domjudge: $(stat -c '%U:%G %a' /var/log/domjudge 2>/dev/null || echo '?')"
+echo "  [OK] /var/log/journal : $(stat -c '%U:%G %a' /var/log/journal 2>/dev/null || echo '?') (persistent)"
+
+# restart 1 lan de journald chuyen ngay sang persistent storage
+systemctl restart systemd-journald >/dev/null 2>&1 || true
 
 # Don lai cache Symfony prod sau khi kiem tra/va PHP
 rm -rf /var/cache/domjudge/* 2>/dev/null || true
