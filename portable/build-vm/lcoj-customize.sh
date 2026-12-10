@@ -851,9 +851,11 @@ SMOKE_EXE=$(DBQ -N -B -e "SELECT COUNT(*) FROM executable WHERE execid IN ('comp
 SMOKE_COMPILE_SCRIPT=$(DBQ -N -B -e "SELECT COUNT(*) FROM executable WHERE execid='compile';" 2>/dev/null || echo "0")
 echo "  ngon ngu C/C++ nop duoc : ${SMOKE_LANG}"
 echo "  executable compile/run/compare : ${SMOKE_EXE} (compile=${SMOKE_COMPILE_SCRIPT})"
-echo "--- Danh sach executable trong DB ---"
-DBQ -N -B -e "SELECT execid, type, LENGTH(zipfile) FROM executable ORDER BY execid;" 2>/dev/null \
-    | sed 's/^/     /' || echo "     (khong doc duoc)"
+echo "--- Danh sach executable trong DB (execid|type|bytes) ---"
+EXE_LIST=$(DBQ -N -B -e "SELECT CONCAT(execid,'|',type,'|',IFNULL(LENGTH(zipfile),0)) FROM executable ORDER BY execid;" 2>&1 || true)
+echo "     ${EXE_LIST:-(trong / loi)}"
+echo "--- Type cua executable ---"
+DBQ -N -B -e "SELECT CONCAT('type=',type,' count=',COUNT(*)) FROM executable GROUP BY type;" 2>&1 | sed 's/^/     /' || true
 # Chi can 1 ngon ngu nop duoc + co executable 'compile'. run/compare co the
 # nam trong chinh zip cua compile tren ban DOMjudge moi (execid khac ten).
 if [ "${SMOKE_LANG:-0}" -ge 1 ] 2>/dev/null && [ "${SMOKE_COMPILE_SCRIPT:-0}" -ge 1 ] 2>/dev/null; then
