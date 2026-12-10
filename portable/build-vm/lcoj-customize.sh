@@ -847,22 +847,33 @@ DBQ -N -B -e "SELECT langid, name, allow_submit, allow_judge FROM language ORDER
 # "no valid compile script" hoac "language not found", va smoke S4d se fail
 # sau 60s voi thong bao kho hieu. Kiem ngay tai day.
 SMOKE_LANG=$(DBQ -N -B -e "SELECT COUNT(*) FROM language WHERE langid IN ('cpp','cpp20','cpp17','c') AND allow_submit=1 AND allow_judge=1;" 2>/dev/null || echo "0")
-SMOKE_EXE=$(DBQ -N -B -e "SELECT COUNT(*) FROM executable WHERE execid IN ('compile','run','compare');" 2>/dev/null || echo "0")
-SMOKE_COMPILE_SCRIPT=$(DBQ -N -B -e "SELECT COUNT(*) FROM executable WHERE execid='compile';" 2>/dev/null || echo "0")
+# execid la TEN script (cpp, java...), type moi la LOAI (compile/run/compare).
+# Kiem theo type, va kiem them: ngon ngu C++ phai tro toi mot compile script
+# CO THAT trong bang executable - day moi la dieu kien de cham duoc bai.
+SMOKE_COMPILE_SCRIPT=$(DBQ -N -B -e "SELECT COUNT(*) FROM executable WHERE type='compile';" 2>/dev/null || echo "0")
+SMOKE_CPP_SCRIPT=$(DBQ -N -B -e "SELECT l.compile_script FROM language l WHERE l.langid='cpp';" 2>/dev/null || echo "")
+# compile_script co ton tai trong executable?
+SMOKE_CPP_OK=0
+if [ -n "$SMOKE_CPP_SCRIPT" ]; then
+    SMOKE_CPP_OK=$(DBQ -N -B -e "SELECT COUNT(*) FROM executable WHERE execid='${SMOKE_CPP_SCRIPT}' AND type='compile';" 2>/dev/null || echo "0")
+fi
 echo "  ngon ngu C/C++ nop duoc : ${SMOKE_LANG}"
-echo "  executable compile/run/compare : ${SMOKE_EXE} (compile=${SMOKE_COMPILE_SCRIPT})"
-echo "--- Danh sach executable trong DB (execid|type|bytes) ---"
-EXE_LIST=$(DBQ -N -B -e "SELECT CONCAT(execid,'|',type,'|',IFNULL(LENGTH(zipfile),0)) FROM executable ORDER BY execid;" 2>&1 || true)
+echo "  executable type=compile : ${SMOKE_COMPILE_SCRIPT}"
+echo "  compile_script cua cpp : '${SMOKE_CPP_SCRIPT}' (co trong executable: ${SMOKE_CPP_OK})"
+echo "--- Danh sach executable trong DB (execid|type) ---"
+EXE_LIST=$(DBQ -N -B -e "SELECT CONCAT(execid,'|',type) FROM executable ORDER BY type, execid LIMIT 40;" 2>&1 | tr '\\n' ' ' || true)
 echo "     ${EXE_LIST:-(trong / loi)}"
 echo "--- Type cua executable ---"
 DBQ -N -B -e "SELECT CONCAT('type=',type,' count=',COUNT(*)) FROM executable GROUP BY type;" 2>&1 | sed 's/^/     /' || true
 # Chi can 1 ngon ngu nop duoc + co executable 'compile'. run/compare co the
 # nam trong chinh zip cua compile tren ban DOMjudge moi (execid khac ten).
-if [ "${SMOKE_LANG:-0}" -ge 1 ] 2>/dev/null && [ "${SMOKE_COMPILE_SCRIPT:-0}" -ge 1 ] 2>/dev/null; then
-    echo "  [OK] du dieu kien cham bai (language + compile script)"
+if [ "${SMOKE_LANG:-0}" -ge 1 ] 2>/dev/null \
+        && [ "${SMOKE_COMPILE_SCRIPT:-0}" -ge 1 ] 2>/dev/null \
+        && [ "${SMOKE_CPP_OK:-0}" -ge 1 ] 2>/dev/null; then
+    echo "  [OK] du dieu kien cham bai (language cpp -> compile script co that)"
 else
-    echo "LOI: thieu language hoac executable 'compile' -> khong cham duoc bai" >&2
-    echo "     language=${SMOKE_LANG} compile=${SMOKE_COMPILE_SCRIPT}" >&2
+    echo "LOI: khong cham duoc bai" >&2
+    echo "     language=${SMOKE_LANG} compile(type)=${SMOKE_COMPILE_SCRIPT} cpp_script_ok=${SMOKE_CPP_OK}" >&2
     exit 1
 fi
 
