@@ -61,9 +61,6 @@ REM ============================================================================
 if /i "%~1"=="--fw-only" goto :fw_only
 
 >"%STARTLOG%" echo LCOJ 1_MO_PHONG_THI - log chan doan
->"%STARTLOG%" echo Thoi gian : %DATE% %TIME%
-
->"%STARTLOG%" echo LCOJ 1_MO_PHONG_THI - log chan doan
 >>"%STARTLOG%" echo Thoi gian : %DATE% %TIME%
 >>"%STARTLOG%" echo Thu muc   : %ROOT%
 
@@ -90,12 +87,13 @@ REM ==========================================================================
 set "OLD_RUNNING=0"
 set "OLDPID="
 
-if exist "%PIDFILE%" (
-    set /p OLDPID=<"%PIDFILE%"
-    if defined OLDPID (
-        tasklist /FI "PID eq !OLDPID!" 2>nul | find /I "!OLDPID!" >nul
-        if not errorlevel 1 set "OLD_RUNNING=1"
-    )
+for /f "usebackq delims=" %%P in (`powershell -NoLogo -NoProfile -Command "$p = Get-Process -Name 'qemu-system-x86_64' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { $p.Id }" 2^>nul`) do (
+    set "OLDPID=%%P"
+    set "OLD_RUNNING=1"
+)
+
+if "%OLD_RUNNING%"=="1" (
+    >"%PIDFILE%" echo !OLDPID!
 )
 
 if "%OLD_RUNNING%"=="1" goto :may_dang_chay
@@ -109,7 +107,7 @@ set "PORT_BUSY=0"
 REM  CHI khop trang thai LISTENING. Neu chi findstr ":%PORT%" thi mot ket
 REM  noi OUTBOUND cua trinh duyet toi mot cong 8080 nao do cung khop ->
 REM  script tuong nham may thay dang bi chiem cong va dung vo co.
-netstat -ano | findstr /R /C:":%PORT% .*LISTENING" >nul
+netstat -ano | %SystemRoot%\System32\findstr.exe /R /C:":%PORT% .*LISTENING" >nul
 if not errorlevel 1 set "PORT_BUSY=1"
 
 if "%PORT_BUSY%"=="1" goto :loi_cong_biem
@@ -135,14 +133,14 @@ echo.
 echo  [3b] Cau hinh Windows Firewall cho cong %PORT% ...
 
 set "FW_EXIST=0"
-netsh advfirewall firewall show rule name="LCOJ-Server-%PORT%" >nul 2>&1
+netsh advfirewall firewall show rule name="LCOJ-8080" >nul 2>&1
 if not errorlevel 1 set "FW_EXIST=1"
 
 if "%FW_EXIST%"=="1" goto :fw_xong
 
 REM --- Chua co rule: thu tao truc tiep (co the da la Admin) -------------
 set "FW_ADD=0"
-netsh advfirewall firewall add rule name="LCOJ-Server-%PORT%" dir=in action=allow protocol=TCP localport=%PORT% profile=any description="LCOJ phong thi" >nul 2>&1
+netsh advfirewall firewall add rule name="LCOJ-8080" dir=in action=allow protocol=TCP localport=%PORT% profile=any remoteip=LocalSubnet description="LCOJ phong thi" >nul 2>&1
 if not errorlevel 1 set "FW_ADD=1"
 
 if "%FW_ADD%"=="1" goto :fw_xong
@@ -155,7 +153,7 @@ echo       Windows se hien hop thoai UAC - hay bam "Yes".
 powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Start-Process -FilePath '%~f0' -ArgumentList '--fw-only' -Verb RunAs -Wait -ErrorAction Stop } catch { exit 1 }" >nul 2>&1
 
 REM Kiem tra lai sau khi tien trinh elevated chay xong.
-netsh advfirewall firewall show rule name="LCOJ-Server-%PORT%" >nul 2>&1
+netsh advfirewall firewall show rule name="LCOJ-8080" >nul 2>&1
 if not errorlevel 1 set "FW_ADD=1"
 
 :fw_xong
@@ -172,12 +170,12 @@ echo                    1. Chuot phai 1_MO_PHONG_THI.bat  -^>  Run as administra
 echo                       (chi lan dau; cac lan sau khong can)
 echo                    2. Hoac mo tay: Windows Security - Firewall - Advanced
 echo                       settings - Inbound Rules - New Rule - Port - TCP %PORT%
->>"%STARTLOG%" echo [3b] Firewall rule LCOJ-Server-%PORT% : THAT BAI (ke ca sau UAC)
+>>"%STARTLOG%" echo [3b] Firewall rule LCOJ-8080 : THAT BAI (ke ca sau UAC)
 goto :fw_het
 
 :fw_bao_ok
 echo       [OK] Da mo cong %PORT% cho mang LAN.
->>"%STARTLOG%" echo [3b] Firewall rule LCOJ-Server-%PORT% : OK
+>>"%STARTLOG%" echo [3b] Firewall rule LCOJ-8080 : OK
 
 :fw_het
 echo.
@@ -259,7 +257,7 @@ set "QEMU_RC=!errorlevel!"
 
 if "!QEMU_RC!"=="0" goto :lay_pid
 
-if /I not "%ACCEL%"=="whpx" goto :whpx_that_bai
+if /I "%ACCEL%"=="whpx" goto :whpx_that_bai
 goto :tthat_bai
 
 :probe_that_bai
@@ -391,12 +389,13 @@ if not "!START_RC!"=="0" (
     exit /b 1
 )
 
-REM Cho 8 giay (TCG khoi dong cham hon KVM) roi kiem tra tien trinh con song.
-timeout /t 8 /nobreak >nul
-tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" 2>nul | find /I "qemu-system-x86_64.exe" >nul
+REM Cho 4 giay de bo qua truong hop QEMU thoat ngay lap tuc khi khoi tao,
+REM sau do kiem tra tien trinh qemu-system-x86_64 hoac cong QMP/HTTP trong toi da 10 giay.
+timeout /t 4 /nobreak >nul
+powershell -NoLogo -NoProfile -Command ^
+  "$ok = $false; for ($i = 0; $i -lt 10; $i++) { $p = Get-Process -Name 'qemu-system-x86_64' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { $ok = $true; break }; try { $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('127.0.0.1', %MONPORT%); $c.Close(); $ok = $true; break } catch {}; try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:%PORT%/login' -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop; $ok = $true; break } catch {}; Start-Sleep -Seconds 1 }; if ($ok) { exit 0 } else { exit 1 }" >nul 2>&1
 if errorlevel 1 (
-    REM tasklist|find: 1 = khong thay tien trinh
-    >>"%STARTLOG%" echo [LOI] sau 8 giay khong thay qemu-system-x86_64.exe
+    >>"%STARTLOG%" echo [LOI] sau khi khoi dong khong thay qemu-system-x86_64 va cong %MONPORT%/%PORT% khong phan hoi
     >>"%STARTLOG%" echo        QEMU da thoat ngay khi khoi dong.
     REM ---- Bang chung de biet QEMU chet vi gi ----
     if exist "%LOGFILE%" (
@@ -417,7 +416,7 @@ if errorlevel 1 (
     )
     exit /b 1
 )
->>"%STARTLOG%" echo [OK] QEMU dang chay sau 8 giay.
+>>"%STARTLOG%" echo [OK] QEMU dang hoat dong.
 exit /b 0
 
 REM ==========================================================================
@@ -426,8 +425,8 @@ REM ==========================================================================
 
 :lay_pid
 set "QPID="
-for /f "usebackq tokens=2 delims=," %%A in (`tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" /FO CSV /NH 2^>nul`) do (
-    set "QPID=%%~A"
+for /f "usebackq delims=" %%A in (`powershell -NoLogo -NoProfile -Command "$p = Get-Process -Name 'qemu-system-x86_64' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { $p.Id }" 2^>nul`) do (
+    set "QPID=%%A"
 )
 
 if defined QPID (
@@ -510,7 +509,7 @@ goto :mo_trinh_duyet
 
 :loi_cong_biem
 echo  [LOI] Cong %PORT% dang bi mot ung dung khac chiem:
-netstat -ano | findstr /R /C:":%PORT% .*LISTENING"
+netstat -ano | %SystemRoot%\System32\findstr.exe /R /C:":%PORT% .*LISTENING"
 echo.
 echo        Hay tat ung dung do ^(thuong la mot may ao khac^) roi chay lai.
 goto :ket_thuc

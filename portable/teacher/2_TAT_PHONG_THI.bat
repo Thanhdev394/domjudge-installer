@@ -23,7 +23,7 @@ echo  ================================================================
 echo.
 
 REM -------------------------------------------------- may ao co dang chay?
-tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" 2>nul | find /I "qemu-system-x86_64.exe" >nul
+powershell -NoLogo -NoProfile -Command "if (Get-Process -Name 'qemu-system-x86_64' -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" >nul 2>&1
 if errorlevel 1 (
     echo  May ao khong chay ^(co the da tat truoc do^).
     if exist "%PIDFILE%" del /Q "%PIDFILE%" >nul 2>&1
@@ -100,7 +100,7 @@ set /A DEM=0
 
 :doi_tat
 set /A DEM+=1
-tasklist /FI "IMAGENAME eq qemu-system-x86_64.exe" 2>nul | find /I "qemu-system-x86_64.exe" >nul
+powershell -NoLogo -NoProfile -Command "if (Get-Process -Name 'qemu-system-x86_64' -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" >nul 2>&1
 if errorlevel 1 goto :da_tat
 REM  3 giay x 20 vong = 60 giay (yeu cau: doi toi da 60s truoc taskkill).
 if %DEM% GEQ 20 goto :het_gio

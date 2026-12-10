@@ -110,7 +110,8 @@ jobs:
             python3-yaml python3-venv xmlstarlet \
             shellcheck \
             cabextract \
-            isc-dhcp-client
+            isc-dhcp-client \
+            fonts-dejavu-core
           # isc-dhcp-client: Ubuntu 24.04 tro di chi co dhcpcd-base, nhung
           # danh sach goi cua supermin cho appliance libguestfs van ghi
           # isc-dhcp-client. Thieu no thi /init cua appliance roi ve dhcpcd
@@ -168,8 +169,8 @@ jobs:
           # Cai ca PyYAML vao venv: venv KHONG ke thua python3-yaml cua he thong,
           # nen tien trinh nao dung venv ma can yaml thi phai co goi rieng.
           /tmp/psenv/bin/pip install --quiet --disable-pip-version-check \
-            tree-sitter tree-sitter-powershell PyYAML
-          /tmp/psenv/bin/python -c "import tree_sitter_powershell, tree_sitter, yaml; print('venv OK: tree-sitter + PyYAML')"
+            tree-sitter tree-sitter-powershell PyYAML fpdf2
+          /tmp/psenv/bin/python -c "import tree_sitter_powershell, tree_sitter, yaml, fpdf; print('venv OK: tree-sitter + PyYAML + fpdf2')"
 
           # TUYET DOI KHONG them /tmp/psenv/bin vao $GITHUB_PATH.
           # venv tao ra ca 'python' va 'python3', nen no se SHADOW python3 cua
@@ -692,10 +693,85 @@ jobs:
 
           # Payload lan nay RAT NHO: chi custom-ui + exam-client + script.
           # Base image da co DOMjudge, MariaDB, Apache, judgehost, chroot.
-          mkdir -p lcoj-payload
+          mkdir -p lcoj-payload/doc
           cp -a custom-ui          lcoj-payload/custom-ui
           cp -a exam-client        lcoj-payload/exam-client
           cp -a portable/build-vm/lcoj-customize.sh lcoj-payload/
+
+          # Sinh file domjudge-team-manual.pdf tieng Viet bang fpdf2 + DejaVuSans
+          "$PYTHON_VENV" - lcoj-payload/doc/domjudge-team-manual.pdf <<'PYPDF'
+          import os, sys
+          from fpdf import FPDF
+
+          out_path = sys.argv[1]
+          font_reg = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+          font_bold = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+          font_mono = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+          if not (os.path.isfile(font_reg) and os.path.isfile(font_bold)):
+              sys.exit(0)
+
+          pdf = FPDF()
+          pdf.set_auto_page_break(auto=True, margin=15)
+          pdf.add_font("DJ", "", font_reg)
+          pdf.add_font("DJ", "B", font_bold)
+          if os.path.isfile(font_mono):
+              pdf.add_font("DJM", "", font_mono)
+          else:
+              pdf.add_font("DJM", "", font_reg)
+
+          pdf.add_page()
+          pdf.set_font("DJ", "B", 16)
+          pdf.cell(0, 10, "LCOJ - CẨM NANG ĐỘI THI (DOMjudge)", new_x="LMARGIN", new_y="NEXT")
+          pdf.set_font("DJ", "", 10)
+          pdf.cell(0, 6, "Tài liệu hướng dẫn thí sinh phòng thi lập trình LCOJ", new_x="LMARGIN", new_y="NEXT")
+          pdf.ln(4)
+
+          def section(title, lines):
+              pdf.set_font("DJ", "B", 12)
+              pdf.cell(0, 8, title, new_x="LMARGIN", new_y="NEXT")
+              pdf.set_font("DJ", "", 10)
+              for ln in lines:
+                  pdf.multi_cell(0, 5.5, ln)
+              pdf.ln(3)
+
+          section("1. Đăng nhập và chuẩn bị", [
+              "- Mở trình duyệt thi / Safe Exam Browser theo hướng dẫn của giám thị.",
+              "- Đăng nhập bằng Username và Password được cấp trên phiếu dự thi.",
+              "- Kiểm tra đúng tên đội thi và tên kỳ thi trên thanh điều hướng.",
+          ])
+
+          section("2. Hướng dẫn đọc/ghi chuẩn (stdin / stdout)", [
+              "- Hệ thống chấm tự động đọc dữ liệu từ luồng nhập chuẩn (stdin) và kiểm tra kết quả xuất ra ở luồng xuất chuẩn (stdout).",
+              "- Không sử dụng freopen(...) hay mở file cục bộ trên ổ đĩa trừ khi đề bài quy định khác.",
+              "- C++ khuyến nghị thêm: ios::sync_with_stdio(false); cin.tie(nullptr);",
+              "- Python 3 khuyến nghị dùng: sys.stdin.read() hoặc sys.stdin.readline().",
+          ])
+
+          section("3. Giới hạn thời gian, bộ nhớ và nộp bài", [
+              "- Mỗi bài thi ghi rõ Time Limit (giây) và Memory Limit (MB) trên đề bài.",
+              "- Nếu chương trình cấp phát mảng quá lớn hoặc đệ quy quá sâu vượt Memory Limit sẽ bị báo lỗi RUN-ERROR.",
+              "- Chọn đúng Bài toán (Problem) và Ngôn ngữ (C++ hoặc Python 3) trước khi nhấn Submit.",
+          ])
+
+          section("4. Giải thích các trạng thái chấm bài", [
+              "- CORRECT: Bài làm vượt qua toàn bộ bộ test chấm. Được tính điểm cho bài toán.",
+              "- WRONG-ANSWER: Kết quả in ra không khớp đáp án chuẩn. Cần kiểm tra lại thuật toán, kiểu số nguyên 64-bit (long long), trường hợp biên và định dạng khoảng trắng/xuống dòng.",
+              "- TIMELIMIT: Chương trình chạy quá thời gian cho phép. Cần tối ưu độ phức tạp thuật toán, tránh vòng lặp vô hạn và dùng nhập/xuất nhanh.",
+              "- RUN-ERROR: Chương trình gặp lỗi khi thực thi (chia cho 0, truy cập ngoài mảng, tràn bộ nhớ, tràn stack hoặc Python phát sinh ngoại lệ chưa xử lý).",
+              "- COMPILER-ERROR: Mã nguồn không biên dịch được (lỗi cú pháp, thiếu thư viện, chọn nhầm ngôn ngữ). Nhấn vào chi tiết bài nộp để xem thông báo lỗi của trình biên dịch.",
+          ])
+
+          section("5. Quy định phòng thi Safe Exam Browser", [
+              "- Không tự ý thoát Safe Exam Browser trong thời gian làm bài.",
+              "- Không cắm thiết bị lưu trữ ngoài hoặc mở tài liệu không được phép.",
+              "- Mọi thắc mắc về đề bài gửi qua mục Hỏi đáp (Clarifications) để giám khảo giải đáp.",
+              "- Nếu gặp sự cố kỹ thuật, báo ngay cho giám thị coi thi.",
+          ])
+
+          pdf.output(out_path)
+          print("Da tao PDF:", out_path, os.path.getsize(out_path), "bytes")
+          PYPDF
+
           du -sh lcoj-payload
 
           cp staging/base-domjudge.qcow2 staging/lcoj-domjudge.qcow2
@@ -987,48 +1063,186 @@ jobs:
             exit 1
           fi
 
-          # --- S4. Judgehost check-in: daemon phai song va bao danh duoi 30s ---
+          # --- S4. Judgehost check-in that qua API (/api/v4/judgehosts) ---
           echo ""
-          echo "=== [S4] judgehost lcoj-base-0 check-in moi duoi 30s ==="
-          # Doc trang thai judgehost tu API ben trong guest qua nginx (khong can
-          # SSH: dung chinh cong 8080 da forward). API can dang nhap, nen cach
-          # chac chan nhat la doc thang log cua daemon bang virt-cat sau khi
-          # tat may. O day, kiem tra daemon co SONG va co goi API hay khong
-          # thong qua console: systemd in ra trang thai unit.
-          sleep 30
-          CHECKIN=0
-          if grep -qE 'Started.*domjudge-judgedaemon|judgedaemon.*bound to CPU' "$CONSOLE"; then
-            echo ">>> thay dong khoi dong judgedaemon trong console"
-            CHECKIN=1
-          fi
-          if grep -qiE 'judgedaemon.*(error|failed|Cannot|refused)' "$CONSOLE"; then
-            echo ">>> [FAIL] console co loi cua judgedaemon:"
-            grep -iE 'judgedaemon.*(error|failed|Cannot|refused)' "$CONSOLE" | head -10
+          echo "=== [S4] judgehost check-in that qua API (< 60s) ==="
+          JH_OK=0
+          JH_JSON=""
+          for i in $(seq 1 30); do
+            JH_JSON=$(curl -fsS -m 5 -u "admin:lcoj2026" "http://127.0.0.1:18080/api/v4/judgehosts" 2>/dev/null || true)
+            if [ -n "$JH_JSON" ]; then
+              if /usr/bin/python3 - "$JH_JSON" <<'PYJH'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          active = [
+              j for j in data
+              if j.get("hostname") and j.get("hostname") != "example-judgehost1"
+              and j.get("enabled") is True and j.get("polltime") is not None
+          ]
+          if active:
+              print("Judgehost active:", [(j.get("hostname"), j.get("enabled"), j.get("polltime")) for j in active])
+              sys.exit(0)
+          sys.exit(1)
+          PYJH
+              then
+                JH_OK=1
+                break
+              fi
+            fi
+            sleep 2
+          done
+
+          if [ "$JH_OK" -ne 1 ]; then
+            echo "[FAIL] judgehost KHONG check-in qua API trong 60s"
+            echo "API response: ${JH_JSON:-(empty)}"
+            { echo "FAIL_STAGE=judgehost-not-checked-in"
+              echo "judgehosts_api=${JH_JSON:-(empty)}"
+            } > "$SMOKE/smoke-summary.txt"
             exit 1
           fi
-          if [ "$CHECKIN" -ne 1 ]; then
-            echo "[FAIL] khong thay judgedaemon khoi dong trong console"
-            tail -40 "$CONSOLE" || true
+          echo ">>> [PASS] judgehost da tu check-in qua API va dang hoat dong"
+
+          # --- S4b. Kiem tra tai lieu /doc/manual/ ---
+          echo ""
+          echo "=== [S4b] Kiem tra /doc/manual/html/index.html va PDF ==="
+          HTML_CODE=$(curl -s -o "$SMOKE/manual.html" -w '%{http_code}' -m 5 "http://127.0.0.1:18080/doc/manual/html/index.html?v=9.0.2" || echo 000)
+          PDF_CODE=$(curl -s -o "$SMOKE/manual.pdf" -w '%{http_code}' -m 5 "http://127.0.0.1:18080/doc/manual/domjudge-team-manual.pdf?v=9.0.2" || echo 000)
+          echo ">>> HTML HTTP=$HTML_CODE ($(wc -c < "$SMOKE/manual.html" 2>/dev/null || echo 0) bytes)"
+          echo ">>> PDF  HTTP=$PDF_CODE ($(wc -c < "$SMOKE/manual.pdf" 2>/dev/null || echo 0) bytes)"
+          if [ "$HTML_CODE" != "200" ] || ! grep -q 'LCOJ' "$SMOKE/manual.html"; then
+            echo "[FAIL] /doc/manual/html/index.html khong hop le (HTTP=$HTML_CODE)"
+            { echo "FAIL_STAGE=doc-html-failed"; echo "HTML_CODE=$HTML_CODE"; } > "$SMOKE/smoke-summary.txt"
             exit 1
           fi
-          echo ">>> [PASS] judgedaemon khoi dong va khong co loi trong console"
+          if [ "$PDF_CODE" != "200" ] || [ "$(head -c 5 "$SMOKE/manual.pdf" 2>/dev/null)" != "%PDF-" ]; then
+            echo "[FAIL] /doc/manual/domjudge-team-manual.pdf khong hop le (HTTP=$PDF_CODE)"
+            { echo "FAIL_STAGE=doc-pdf-failed"; echo "PDF_CODE=$PDF_CODE"; } > "$SMOKE/smoke-summary.txt"
+            exit 1
+          fi
+          echo ">>> [PASS] tai lieu huong dan HTML + PDF tra 200 hop le"
+
+          # --- S4c. Kiem thu tao Affiliation + upload logo PNG ---
+          echo ""
+          echo "=== [S4c] Tao Affiliation + upload logo PNG qua /jury/affiliations/add ==="
+          if ! /usr/bin/python3 - <<'PYAFF'
+          import base64, http.cookiejar, re, sys, urllib.parse, urllib.request, uuid
+
+          BASE = "http://127.0.0.1:18080"
+          cj = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+          # 1. GET /login -> lay CSRF token
+          login_html = opener.open(BASE + "/login", timeout=10).read().decode("utf-8", "ignore")
+          m = re.search(r'name="_csrf_token"\s+value="([^"]+)"', login_html)
+          if not m:
+              raise RuntimeError("Khong tim thay _csrf_token o /login")
+          csrf_login = m.group(1)
+
+          # 2. POST /login
+          body = urllib.parse.urlencode({
+              "_username": "admin",
+              "_password": "lcoj2026",
+              "_csrf_token": csrf_login,
+          }).encode("utf-8")
+          resp = opener.open(urllib.request.Request(BASE + "/login", data=body, method="POST"), timeout=10)
+          resp.read()
+
+          # 3. GET /jury/affiliations/add
+          add_html = opener.open(BASE + "/jury/affiliations/add", timeout=10).read().decode("utf-8", "ignore")
+          m_tok = re.search(r'name="team_affiliation\[_token\]"[^>]*value="([^"]+)"', add_html)
+          if not m_tok:
+              m_tok = re.search(r'value="([^"]+)"[^>]*name="team_affiliation\[_token\]"', add_html)
+          if not m_tok:
+              raise RuntimeError("Khong tim thay team_affiliation[_token] o /jury/affiliations/add")
+          aff_tok = m_tok.group(1)
+
+          # Tim ten field upload logo (co type="file")
+          m_file = re.search(r'<input[^>]*type="file"[^>]*name="([^"]+)"', add_html)
+          if not m_file:
+              m_file = re.search(r'<input[^>]*name="([^"]+)"[^>]*type="file"', add_html)
+          file_field = m_file.group(1) if m_file else "team_affiliation[logoFile]"
+          print("Form file field:", file_field)
+
+          # 1x1 PNG hop le
+          png_bytes = base64.b64decode(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          )
+
+          boundary = "----LCOJBoundary" + uuid.uuid4().hex
+          parts = []
+          def add_field(k, v):
+              parts.append(("--" + boundary + "\r\n").encode())
+              parts.append(('Content-Disposition: form-data; name="' + k + '"\r\n\r\n').encode())
+              parts.append((v + "\r\n").encode())
+
+          add_field("team_affiliation[shortname]", "LCOJTEST")
+          add_field("team_affiliation[name]", "Truong THPT Smoke Test")
+          add_field("team_affiliation[_token]", aff_tok)
+          if 'team_affiliation[comments]' in add_html:
+              add_field("team_affiliation[comments]", "Smoke test logo upload")
+
+          parts.append(("--" + boundary + "\r\n").encode())
+          parts.append(('Content-Disposition: form-data; name="' + file_field + '"; filename="logo.png"\r\n').encode())
+          parts.append(b"Content-Type: image/png\r\n\r\n")
+          parts.append(png_bytes)
+          parts.append(b"\r\n--" + boundary.encode() + b"--\r\n")
+          mp_body = b"".join(parts)
+
+          req = urllib.request.Request(
+              BASE + "/jury/affiliations/add",
+              data=mp_body,
+              method="POST",
+              headers={"Content-Type": "multipart/form-data; boundary=" + boundary},
+          )
+          res = opener.open(req, timeout=15)
+          res_html = res.read().decode("utf-8", "ignore")
+          print("POST /jury/affiliations/add -> HTTP", res.status, "URL:", res.geturl())
+          if res.status >= 400:
+              raise RuntimeError("HTTP status loi: %s" % res.status)
+          if "/.png" in res_html:
+              raise RuntimeError("Logo van bi luu duoi ten /.png")
+
+          # Kiem tra trang chi tiet hoac danh sach co anh affiliation hop le
+          m_img = re.search(r'/images/affiliations/([^"\'\s?]+\.png)', res_html)
+          if not m_img:
+              list_html = opener.open(BASE + "/jury/affiliations", timeout=10).read().decode("utf-8", "ignore")
+              m_img = re.search(r'/images/affiliations/([^"\'\s?]+\.png)', list_html)
+          if not m_img:
+              raise RuntimeError("Khong thay anh logo trong /jury/affiliations sau khi tao moi")
+          img_name = m_img.group(1)
+          if img_name == ".png":
+              raise RuntimeError("Ten file logo bi rong (/.png)")
+          img_res = opener.open(BASE + "/images/affiliations/" + img_name, timeout=10)
+          img_data = img_res.read()
+          print("Logo da tai lai OK:", img_name, len(img_data), "bytes")
+          if img_res.status != 200 or not img_data.startswith(b"\x89PNG"):
+              raise RuntimeError("Anh logo tai ve khong hop le")
+          PYAFF
+          then
+            echo "[FAIL] tao Affiliation + upload logo that bai"
+            { echo "FAIL_STAGE=affiliation-upload-failed"; } > "$SMOKE/smoke-summary.txt"
+            exit 1
+          fi
+          echo ">>> [PASS] tao Affiliation + upload logo PNG hoat dong dung"
 
           echo ""
           echo "=== [S5] Doc file cau hinh THAT trong image sau khi boot ==="
           # Image dang mo boi QEMU -> dung chinh file goc (snapshot khong ghi).
-          # Neu file trong image sai thi smoke da fail o S2 roi; o day in ra
-          # de lam bang chung luu trong log cua workflow.
           kill "$QPID" 2>/dev/null || true
           sleep 3
           kill -9 "$QPID" 2>/dev/null || true
           QPID=""
           virt-cat -a "$IMG" /etc/domjudge/nginx-conf \
             2>/dev/null | grep -nE 'listen|absolute_redirect' | head -8 || true
+          virt-cat -a "$IMG" /etc/domjudge/restapi.secret \
+            2>/dev/null | awk '!/^[[:space:]]*#/ && NF>=4 {print $1, $2, $3, "***"}' || true
+          virt-ls -l -a "$IMG" /usr/share/domjudge/webapp/public/images/ | grep affiliations || true
+          virt-ls -l -a "$IMG" /usr/share/domjudge/webapp/public/doc/manual/ || true
 
           echo ""
           echo "############################################################"
           echo "## KIEM THU SMOKE: DAT"
-          echo "##   /login = 200, Location giu :18080, judgedaemon song"
+          echo "##   /login=200, Location :18080, judgehost API OK, affiliation OK, docs OK"
           echo "############################################################"
 
       # ---------------------------------------------------------------------
