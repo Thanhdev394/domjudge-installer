@@ -703,25 +703,6 @@ else
     echo "  [CANH BAO] khong thay user '${RA_USER}' trong bang user cua MariaDB" >&2
 fi
 
-cleanup_mariadb
-MARIADB_PID=""
-trap 'echo "[ERROR] lcoj-customize.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2' ERR
-
-# Don cache sau khi console chay
-rm -rf /var/cache/domjudge/* 2>/dev/null || true
-chown -R domjudge:www-data /var/cache/domjudge 2>/dev/null || true
-chmod 0770 /var/cache/domjudge 2>/dev/null || true
-
-# -----------------------------------------------------------------------------
-# LCOJ-4b. SUA 3 LOI GOC TRONG IMAGE
-# -----------------------------------------------------------------------------
-# Vi sao can khoi nay:
-#   portable/build-vm/guest-install.sh (build tu dau) da co 6.3c/8.4c/8.5b,
-#   NHUNG workflow build-portable-windows.yml KHONG chay guest-install.sh -
-#   no tai base-domjudge-v1 da cai san roi chay CHINH script nay (chroot).
-# -----------------------------------------------------------------------------
-step "LCOJ-4b. Sua 3 loi goc (nginx 8080 / judgehost / mui gio)"
-
 # ---- 4a.2 Du lieu cham bai mau cho CI (problem + testcase) -----------------
 # CI phai chung minh chuoi "nop bai -> compile -> chay -> so sanh -> verdict"
 # hoat dong that. Du lieu toi thieu: contest, team, category, problem,
@@ -852,6 +833,25 @@ else
     echo "     language=${SMOKE_LANG} executable=${SMOKE_EXE}" >&2
     exit 1
 fi
+
+cleanup_mariadb
+MARIADB_PID=""
+trap 'echo "[ERROR] lcoj-customize.sh that bai tai dong $LINENO: $BASH_COMMAND" >&2' ERR
+
+# Don cache sau khi console chay
+rm -rf /var/cache/domjudge/* 2>/dev/null || true
+chown -R domjudge:www-data /var/cache/domjudge 2>/dev/null || true
+chmod 0770 /var/cache/domjudge 2>/dev/null || true
+
+# -----------------------------------------------------------------------------
+# LCOJ-4b. SUA 3 LOI GOC TRONG IMAGE
+# -----------------------------------------------------------------------------
+# Vi sao can khoi nay:
+#   portable/build-vm/guest-install.sh (build tu dau) da co 6.3c/8.4c/8.5b,
+#   NHUNG workflow build-portable-windows.yml KHONG chay guest-install.sh -
+#   no tai base-domjudge-v1 da cai san roi chay CHINH script nay (chroot).
+# -----------------------------------------------------------------------------
+step "LCOJ-4b. Sua 3 loi goc (nginx 8080 / judgehost / mui gio)"
 
 # ---- 4b.1 nginx nghe 8080 + absolute_redirect off --------------------------
 echo "--- 4b.1 nginx: listen 80 -> ${LCOJ_WEB_PORT} ---"
