@@ -761,10 +761,13 @@ WHERE NOT EXISTS (SELECT 1 FROM team WHERE teamid = 90);
 SQL_TEAM
 
 DBQ <<'SQL_PROB' || echo "  [SQL sql_prob] loi khi insert"
+-- types=1 la TYPE_PASS_FAIL (Problem::TYPE_PASS_FAIL). Migration
+-- Version20250323190305 them cot nay dang INT NOT NULL KHONG DEFAULT,
+-- nen bat buoc phai truyen, khong thi INSERT loi 1364.
 INSERT INTO problem (probid, externalid, name, timelimit, memlimit, outputlimit,
-                     special_run, special_compare)
+                     special_run, special_compare, types)
 SELECT 90, 'lcoj-smoke', 'LCOJ Smoke A+B', 5, 262144, 4096,
-       'run', 'compare' FROM DUAL
+       'run', 'compare', 1 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM problem WHERE probid = 90);
 SQL_PROB
 
