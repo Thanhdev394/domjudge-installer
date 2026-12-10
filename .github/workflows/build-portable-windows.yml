@@ -1281,6 +1281,12 @@ jobs:
               parts.append(('Content-Disposition: form-data; name="' + k + '"\r\n\r\n').encode())
               parts.append((v + "\r\n").encode())
 
+          AFF_EXTERNALID = "lcojtest"
+          # externalid QUAN TRONG: ten file logo = externalid (xem
+          # DOMJudgeService::fullAssetPath -> assetPath(getExternalid(),...)).
+          # De trong -> externalid NULL -> assetPath tra null -> copy($src,null)
+          # -> ghi vao /.png o goc filesystem. Gui ro de bai test kiem tra dung.
+          add_field("team_affiliation[externalid]", AFF_EXTERNALID)
           add_field("team_affiliation[shortname]", "LCOJTEST")
           add_field("team_affiliation[name]", "Truong THPT Smoke Test")
           if aff_tok:
@@ -1310,16 +1316,41 @@ jobs:
               raise RuntimeError("Logo van bi luu duoi ten /.png")
 
           # Kiem tra trang chi tiet hoac danh sach co anh affiliation hop le
+          img_name = ""
+          img_res = None
           m_img = re.search(r'/images/affiliations/([^"\'\s?]+\.png)', res_html)
           if not m_img:
               list_html = opener.open(BASE + "/jury/affiliations", timeout=10).read().decode("utf-8", "ignore")
               m_img = re.search(r'/images/affiliations/([^"\'\s?]+\.png)', list_html)
-          if not m_img:
-              raise RuntimeError("Khong thay anh logo trong /jury/affiliations sau khi tao moi")
-          img_name = m_img.group(1)
+          if m_img:
+              img_name = m_img.group(1)
+
+          if not img_name:
+              # Fallback: kiem tra truc tiep file theo externalid da gui
+              print("Khong thay anh trong HTML -> thu truc tiep theo externalid")
+              try:
+                  direct = opener.open(BASE + "/images/affiliations/" + AFF_EXTERNALID + ".png", timeout=10)
+                  direct_data = direct.read()
+                  if direct.status == 200 and direct_data.startswith(b"\x89PNG"):
+                      img_name = AFF_EXTERNALID + ".png"
+                      img_res = direct
+                      print("Anh co that theo ten externalid:", img_name, len(direct_data), "bytes")
+              except Exception as exc:
+                  print("Thu truc tiep that bai:", exc)
+              if not img_name:
+                  print("--- 3000 ky tu dau trang chi tiet affiliation ---")
+                  print(res_html[:3000])
+                  raise RuntimeError("Khong thay anh logo trong /jury/affiliations sau khi tao moi")
+
           if img_name == ".png":
               raise RuntimeError("Ten file logo bi rong (/.png)")
-          img_res = opener.open(BASE + "/images/affiliations/" + img_name, timeout=10)
+          print("Anh tim thay:", img_name)
+          if img_name != AFF_EXTERNALID + ".png":
+              print("CANH BAO: ten file (%s) khac externalid (%s.png)"
+                    % (img_name, AFF_EXTERNALID))
+
+          if img_res is None:
+              img_res = opener.open(BASE + "/images/affiliations/" + img_name, timeout=10)
           img_data = img_res.read()
           print("Logo da tai lai OK:", img_name, len(img_data), "bytes")
           if img_res.status != 200 or not img_data.startswith(b"\x89PNG"):

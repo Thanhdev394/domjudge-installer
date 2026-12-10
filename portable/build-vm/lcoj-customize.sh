@@ -1012,6 +1012,93 @@ else
     echo "  [CANH BAO] khong thay $AFF_CTRL" >&2
 fi
 
+# -----------------------------------------------------------------------------
+# LCOJ-4c.2. Va loi that trong AssetUpdateService (bug "/.png" o goc FS)
+# -----------------------------------------------------------------------------
+# AssetUpdateService::updateAssets() chay TRUOC ExternalIdAssigner (listener
+# postPersist). Luc do externalid con NULL:
+#   DOMJudgeService::fullAssetPath() -> assetPath(null,'affiliation',true,'png')
+#   -> assetPath tra ve null (vi null.'.png' khong nam trong getAssetFiles())
+#   -> $assetPaths['image/png'] = null
+#   -> $fs->copy($file->getRealPath(), null)
+# Filesystem::copy() voi dich null se ghi vao "/.png" o goc filesystem, va
+# logo khong bao gio nam trong images/affiliations.
+AUS_FILE="${WEBAPP_DIR}/src/Service/AssetUpdateService.php"
+echo "--- Va loi AssetUpdateService: copy() voi dich null ---"
+if [ -f "$AUS_FILE" ]; then
+    cp -f "$AUS_FILE" "${AUS_FILE}.lcoj-orig" 2>/dev/null || true
+    python3 - "$AUS_FILE" <<'PYEOF_AUS'
+import re, sys
+
+path = sys.argv[1]
+src = open(path, encoding="utf-8").read()
+
+# Da va roi thi bo qua (idempotent)
+if "LCOJ_ASSET_GUARD" in src:
+    print("  [INFO] %s da duoc va truoc do" % path)
+    sys.exit(0)
+
+old = """            } elseif ($entity->getAssetFile($assetProperty)) {
+                $assetPath = $assetPaths[$entity->getAssetFile($assetProperty)->getMimeType()];
+                $fs->copy($entity->getAssetFile($assetProperty)->getRealPath(), $assetPath);
+            }"""
+
+new = """            } elseif ($entity->getAssetFile($assetProperty)) {
+                // LCOJ_ASSET_GUARD: assetPath() co the tra null khi externalid
+                // chua duoc sinh (no chay postPersist, sau updateAssets).
+                // Copy toi null se ghi vao "/.png" o goc filesystem.
+                $assetPath = $assetPaths[$entity->getAssetFile($assetProperty)->getMimeType()] ?? null;
+                if ($assetPath === null || $assetPath === '' || basename($assetPath) === '.png') {
+                    // Uu tien externalid; neu chua co thi lay affilid that tu
+                    // entity (affiliation da duoc flush boi saveEntity truoc do
+                    // trong mot so luong, hoac con null -> dung ten tam on dinh).
+                    $id = method_exists($entity, 'getExternalid')
+                        ? (string)($entity->getExternalid() ?? '')
+                        : '';
+                    if ($id === '' && method_exists($entity, 'getAffilid')) {
+                        $affilid = $entity->getAffilid();
+                        if ($affilid !== null) {
+                            $id = 'dj-' . $affilid;
+                            // Ghi lai externalid de buoc hien thi tim thay file
+                            if (method_exists($entity, 'setExternalid')) {
+                                $entity->setExternalid($id);
+                            }
+                        }
+                    }
+                    if ($id === '' || $id === 'dj-') {
+                        $id = 'lcoj-logo-' . substr(sha1(spl_object_id($entity) . microtime()), 0, 12);
+                    }
+                    $assetPath = $this->dj->getDomjudgeWebappDir()
+                        . '/public/images/affiliations/' . $id . '.png';
+                }
+                $assetDir = dirname($assetPath);
+                if (!is_dir($assetDir)) {
+                    mkdir($assetDir, 0775, true);
+                }
+                $fs->copy($entity->getAssetFile($assetProperty)->getRealPath(), $assetPath);
+            }"""
+
+if old not in src:
+    print("  [CANH BAO] khong khop mau trong %s - giu nguyen" % path)
+    sys.exit(0)
+
+src = src.replace(old, new, 1)
+open(path, "w", encoding="utf-8").write(src)
+print("  [PATCH] da them LCOJ_ASSET_GUARD vao %s" % path)
+PYEOF_AUS
+
+    if command -v php >/dev/null 2>&1; then
+        if ! php -l "$AUS_FILE" >/dev/null 2>&1; then
+            echo "  [LOI] php -l that bai cho $AUS_FILE - khoi phuc ban goc" >&2
+            cp -f "${AUS_FILE}.lcoj-orig" "$AUS_FILE"
+            exit 1
+        fi
+        echo "  [OK] php -l $AUS_FILE hop le"
+    fi
+else
+    echo "  [CANH BAO] khong thay $AUS_FILE" >&2
+fi
+
 # Nhat ky ben vung: judgedaemon ghi log ra stdout -> journald. Tren Debian,
 # journald mac dinh la VOLATILE (/run/log/journal) nen khi may tat la mat sach
 # dau vet. Bat persistent storage de lan sau con doc duoc loi that.
