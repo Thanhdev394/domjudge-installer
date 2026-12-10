@@ -189,7 +189,9 @@ set "ACCEL=tcg"
 set "QEMU_ACCEL=-accel tcg,thread=multi"
 REM -cpu max: cho QEMU dung toi da tap lenh (TCG khong co accel phan cung).
 REM svm=off: tat co AMD-V (may that Intel khong co -> QEMU canh bao 4 dong).
-set "QEMU_CPU=-cpu max,svm=off"
+REM  KHONG dung "-cpu max,svm=off": svm la prop rieng cua CPU AMD,
+REM  QEMU co the tu choi -> thoat ngay. TCG chi can CPU mac dinh.
+set "QEMU_CPU=-cpu max"
 
 if exist "%ACCELFILE%" del /Q "%ACCELFILE%" >nul 2>&1
 REM -display none la BAT BUOC: khong co no QEMU nap SDL3.dll, ma goi
@@ -305,7 +307,9 @@ echo.
 echo  [CANH BAO] WHPX khong khoi dong duoc. Thu lai voi TCG...
 set "ACCEL=tcg"
 set "QEMU_ACCEL=-accel tcg,thread=multi"
-set "QEMU_CPU=-cpu max,svm=off"
+REM  KHONG dung "-cpu max,svm=off": svm la prop rieng cua CPU AMD,
+REM  QEMU co the tu choi -> thoat ngay. TCG chi can CPU mac dinh.
+set "QEMU_CPU=-cpu max"
 timeout /t 2 /nobreak >nul
 call :chay_qemu "%QEMU_ACCEL%" "%QEMU_CPU%"
 set "QEMU_RC=!errorlevel!"
@@ -348,7 +352,19 @@ set "DLL_COUNT=0"
 for %%F in ("%QEMU_DIR%\*.dll") do set /A DLL_COUNT+=1
 >>"%STARTLOG%" echo DLL trong qemu\: !DLL_COUNT!
 >>"%STARTLOG%" echo ARGS : %~1 %~2 -smp 4 -m %RAM_MB%
+>>"%STARTLOG%" echo QMP  : tcp:127.0.0.1:%MONPORT%,server,nowait
 >>"%STARTLOG%" echo ---- HET ----
+REM ------------------------------------------------------------------
+REM  MOT CONG QMP DUY NHAT (%MONPORT%) cho 2_TAT_PHONG_THI.bat.
+REM  LOI CU (ban 38): -monitor tcp:127.0.0.1:4444 VA
+REM      -qmp tcp:127.0.0.1:4444 cung tro ve MOT cong.
+REM  => QEMU khong bind duoc cong thu hai, thoat NGAY khi khoi dong.
+REM     Trieu chung: START_RC=0 (lenh `start` thanh cong) nhung sau 8
+REM     giay khong con qemu-system-x86_64.exe -> "[LOI] Khong khoi dong
+REM     duoc QEMU". Da xac nhan bang lcoj-start.log tren may that.
+REM  -monitor da bo: khong con tac dung (dieu khien qua QMP), va chinh
+REM  no la thu chiem cong 4444.
+REM ------------------------------------------------------------------
 start "" /MIN "%QEMU_EXE%" ^
     -name "LCOJ-DOMjudge" ^
     -machine q35 ^
@@ -358,10 +374,9 @@ start "" /MIN "%QEMU_EXE%" ^
     -drive "file=%IMAGE%,if=virtio,format=qcow2,cache=writeback" ^
     -netdev user,id=net0,hostfwd=tcp:0.0.0.0:%PORT%-:8080 ^
     -device virtio-net-pci,netdev=net0 ^
-    -monitor tcp:127.0.0.1:%MONPORT%,server,nowait ^
     -display none ^
     -serial "file:%LOGFILE%" ^
-    -qmp tcp:127.0.0.1:4444,server,nowait ^
+    -qmp tcp:127.0.0.1:%MONPORT%,server,nowait ^
     -rtc base=utc,clock=host
 
 REM ---------------------------------------------------------------------
@@ -383,6 +398,23 @@ if errorlevel 1 (
     REM tasklist|find: 1 = khong thay tien trinh
     >>"%STARTLOG%" echo [LOI] sau 8 giay khong thay qemu-system-x86_64.exe
     >>"%STARTLOG%" echo        QEMU da thoat ngay khi khoi dong.
+    REM ---- Bang chung de biet QEMU chet vi gi ----
+    if exist "%LOGFILE%" (
+        >>"%STARTLOG%" echo ---- 20 dong cuoi qemu-console.log ----
+        powershell -NoLogo -NoProfile -Command ^
+          "Get-Content -LiteralPath '%LOGFILE%' -Tail 20 -ErrorAction SilentlyContinue | Out-File -LiteralPath '%STARTLOG%' -Append -Encoding utf8" 2>nul
+        >>"%STARTLOG%" echo ---- HET console ----
+    ) else (
+        >>"%STARTLOG%" echo        (khong co qemu-console.log - QEMU chua kip mo file)
+    )
+    REM In ra man hinh cho giao vien thay ngay
+    if exist "%LOGFILE%" (
+        echo.
+        echo  ---- 20 dong cuoi qemu-console.log ----
+        powershell -NoLogo -NoProfile -Command ^
+          "Get-Content -LiteralPath '%LOGFILE%' -Tail 20 -ErrorAction SilentlyContinue" 2>nul
+        echo  -------------------------------------------
+    )
     exit /b 1
 )
 >>"%STARTLOG%" echo [OK] QEMU dang chay sau 8 giay.

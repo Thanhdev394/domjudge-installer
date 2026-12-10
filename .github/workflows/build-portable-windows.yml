@@ -271,6 +271,116 @@ jobs:
             bash -n "$f" && echo "[PASS] bash -n $f"
           done
 
+      # ---------------------------------------------------------------------
+      #  KIEM TRA LENH QEMU THAT TRONG 1_MO_PHONG_THI.bat
+      # ---------------------------------------------------------------------
+      #  Vi sao can buoc nay:
+      #    Ban 38 PASS smoke test nhung CHET tren may Windows that voi
+      #    "[LOI] Khong khoi dong duoc QEMU". Nguyen nhan: trong .bat co
+      #        -monitor tcp:127.0.0.1:4444,server,nowait
+      #        -qmp     tcp:127.0.0.1:4444,server,nowait
+      #    HAI doi so cung bind MOT cong 4444 -> QEMU thoat ngay.
+      #    Smoke test khong bat duoc vi no boot bang lenh CUA RIENG NO
+      #    (khong co -monitor, khong co -qmp) chu khong dung lenh trong .bat.
+      #  Buoc nay doc CHINH lenh trong .bat va kiem tra cac loi chet nguoi
+      #  ma khong can chay Windows.
+      # ---------------------------------------------------------------------
+      - name: Kiem tra lenh QEMU trong 1_MO_PHONG_THI.bat
+        run: |
+          python3 - <<'PYEOF'
+          import re, sys
+
+          SRC = 'portable/teacher/1_MO_PHONG_THI.bat'
+          raw = open(SRC, 'rb').read()
+          text = raw.decode('ascii')          # se nem loi neu co byte > 127
+          lines = text.split('\r\n')
+
+          # --- 1. Chuan file ---
+          fails = []
+          if raw[:3] == b'\xef\xbb\xbf':
+              fails.append('file co BOM (phai la ASCII khong BOM)')
+          if b'\n' in raw.replace(b'\r\n', b''):
+              fails.append('co LF don le (phai 100% CRLF)')
+
+          # --- 2. Gom lenh QEMU THAT (bo qua dong REM) ---
+          #     Lenh nam giua 'start "" /MIN "%QEMU_EXE%" ^' va dong cuoi
+          #     khong con dau ^.
+          cmd_lines, collecting = [], False
+          for ln in lines:
+              s = ln.strip()
+              if not collecting:
+                  if s.lower().startswith('start "" /min') and 'qemu' in s.lower():
+                      collecting = True
+                      cmd_lines.append(s)
+                  continue
+              cmd_lines.append(s)
+              if not s.endswith('^'):
+                  break
+
+          if not cmd_lines:
+              fails.append('khong tim thay lenh start QEMU trong .bat')
+
+          cmd = ' '.join(x.rstrip('^').strip() for x in cmd_lines)
+
+          # --- 3. Moi doi so co bind cong phai KHAC cong cua nhau ---
+          #     -monitor / -qmp / -serial tcp:... deu bind cong.
+          binds = re.findall(r'-(monitor|qmp)\s+tcp:([0-9.]+):(\d+)', cmd)
+          ports = {}
+          for opt, host, port in binds:
+              ports.setdefault(port, []).append(('-' + opt, host))
+          for port, users in ports.items():
+              if len(users) > 1:
+                  fails.append(
+                      'CONG %s bi %d doi so cung bind: %s -> QEMU se thoat ngay'
+                      % (port, len(users), ', '.join('%s(%s)' % (o, h) for o, h in users)))
+
+          # --- 4. Khong duoc hardcode cong: phai dung bien ---
+          if '-qmp' in cmd and re.search(r'-qmp\s+tcp:[0-9.]+:\d+', cmd):
+              fails.append('-qmp hardcode cong so, phai dung %MONPORT%')
+
+          # --- 5. Khong duoc co ca -monitor va -qmp (khong can thiet) ---
+          if '-monitor' in cmd and '-qmp' in cmd:
+              fails.append('co CA -monitor va -qmp: chi can mot, thua se chiem cong')
+
+          # --- 6. Tham so CPU phai hop le ---
+          #     "-cpu max,svm=off": svm la prop cua CPU AMD; tren TCG/Intel
+          #     QEMU co the tu choi -> thoat.
+          for m in re.finditer(r'-cpu\s+([^ ^]+)', cmd):
+              spec = m.group(1)
+              if 'svm' in spec:
+                  fails.append('-cpu "%s" dat svm (prop cua AMD) -> QEMU co the tu choi' % spec)
+
+          # --- 7. hostfwd phai nghe 0.0.0.0 va forward toi guest 8080 ---
+          #     .bat dung bien %PORT% (gia tri 8080) nen phai chap nhan ca
+          #     "0.0.0.0:%PORT%" lan "0.0.0.0:8080".
+          if not re.search(r'hostfwd=tcp:0\.0\.0\.0:(%PORT%|8080)-:8080', cmd):
+              fails.append('hostfwd phai la hostfwd=tcp:0.0.0.0:8080-:8080'
+                           ' (hoac dung bien %PORT%)')
+          # Gia tri thuc cua PORT phai la 8080
+          mport = re.search(r'set\s+"PORT=(\d+)"', text)
+          if not mport or mport.group(1) != '8080':
+              fails.append('bien PORT phai duoc dat = 8080')
+
+          # --- 8. Phai co -rtc base=utc,clock=host ---
+          if '-rtc base=utc,clock=host' not in cmd:
+              fails.append('thieu -rtc base=utc,clock=host')
+
+          # --- In ket qua ---
+          print('Lenh QEMU that trong .bat:')
+          for x in cmd_lines:
+              print('   ' + x)
+          print('')
+          print('Doi so bind cong:', binds or '(khong co)')
+          print('')
+
+          if fails:
+              print('########## KHONG DAT ##########')
+              for f in fails:
+                  print('  [FAIL] ' + f)
+              sys.exit(1)
+          print('[PASS] lenh QEMU trong .bat hop le, khong trung cong, dung bien')
+          PYEOF
+
       - name: Kiem tra plist SEB
         run: |
           /usr/bin/python3 tools/check-seb.py
