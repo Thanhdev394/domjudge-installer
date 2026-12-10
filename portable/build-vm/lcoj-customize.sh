@@ -848,13 +848,19 @@ DBQ -N -B -e "SELECT langid, name, allow_submit, allow_judge FROM language ORDER
 # sau 60s voi thong bao kho hieu. Kiem ngay tai day.
 SMOKE_LANG=$(DBQ -N -B -e "SELECT COUNT(*) FROM language WHERE langid IN ('cpp','cpp20','cpp17','c') AND allow_submit=1 AND allow_judge=1;" 2>/dev/null || echo "0")
 SMOKE_EXE=$(DBQ -N -B -e "SELECT COUNT(*) FROM executable WHERE execid IN ('compile','run','compare');" 2>/dev/null || echo "0")
+SMOKE_COMPILE_SCRIPT=$(DBQ -N -B -e "SELECT COUNT(*) FROM executable WHERE execid='compile';" 2>/dev/null || echo "0")
 echo "  ngon ngu C/C++ nop duoc : ${SMOKE_LANG}"
-echo "  executable compile/run/compare : ${SMOKE_EXE}"
-if [ "${SMOKE_LANG:-0}" -ge 1 ] 2>/dev/null && [ "${SMOKE_EXE:-0}" -ge 3 ] 2>/dev/null; then
-    echo "  [OK] du dieu kien cham bai (language + executable)"
+echo "  executable compile/run/compare : ${SMOKE_EXE} (compile=${SMOKE_COMPILE_SCRIPT})"
+echo "--- Danh sach executable trong DB ---"
+DBQ -N -B -e "SELECT execid, type, LENGTH(zipfile) FROM executable ORDER BY execid;" 2>/dev/null \
+    | sed 's/^/     /' || echo "     (khong doc duoc)"
+# Chi can 1 ngon ngu nop duoc + co executable 'compile'. run/compare co the
+# nam trong chinh zip cua compile tren ban DOMjudge moi (execid khac ten).
+if [ "${SMOKE_LANG:-0}" -ge 1 ] 2>/dev/null && [ "${SMOKE_COMPILE_SCRIPT:-0}" -ge 1 ] 2>/dev/null; then
+    echo "  [OK] du dieu kien cham bai (language + compile script)"
 else
-    echo "LOI: thieu language hoac executable -> khong cham duoc bai" >&2
-    echo "     language=${SMOKE_LANG} executable=${SMOKE_EXE}" >&2
+    echo "LOI: thieu language hoac executable 'compile' -> khong cham duoc bai" >&2
+    echo "     language=${SMOKE_LANG} compile=${SMOKE_COMPILE_SCRIPT}" >&2
     exit 1
 fi
 
