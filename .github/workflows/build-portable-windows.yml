@@ -1128,10 +1128,20 @@ jobs:
             QPID=""
             JH_DUMP="$SMOKE/judgehost.log"
             : > "$JH_DUMP"
+            # judgedaemon ghi ra stdout -> journald (KHONG co file judge.log).
+            # virt-log doc duoc journal ben vung cua guest.
+            {
+              echo "===== virt-log: dong nao chua judgedaemon (150 cuoi) ====="
+              virt-log -a "$IMG" 2>&1 | grep -iE 'judgedaemon|domjudge' | tail -150
+            } >> "$JH_DUMP" 2>&1 || true
+            {
+              echo "===== virt-log: 60 dong cuoi toan bo ====="
+              virt-log -a "$IMG" 2>&1 | tail -60
+            } >> "$JH_DUMP" 2>&1 || true
             for tgt in /var/log/domjudge/judgehost/judge.log /var/log/domjudge/judgedaemon.log; do
               {
-                echo "===== $tgt ====="
-                virt-cat -a "$IMG" "$tgt" 2>&1 | tail -60
+                echo "===== $tgt (neu co) ====="
+                virt-cat -a "$IMG" "$tgt" 2>&1 | tail -40
               } >> "$JH_DUMP" 2>&1 || true
             done
             {
