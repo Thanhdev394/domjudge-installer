@@ -1373,7 +1373,10 @@ jobs:
               virt-cat -a "$IMG" /etc/nginx/sites-enabled/domjudge 2>&1 | grep -nE 'root|alias|location' | head -25
               echo "===== PHP-FPM log (exception THAT cua 500) ====="
               for f in /var/log/fpm-php.domjudge.log /var/log/php8.2-fpm.log \
-                       /var/log/domjudge/webapp.log; do
+                       /var/log/domjudge/webapp.log \
+                       /usr/share/domjudge/webapp/var/log/prod.log \
+                       /usr/share/domjudge/webapp/var/log/dev.log \
+                       /opt/domjudge/webapp/var/log/prod.log; do
                 {
                   echo "--- $f ---"
                   virt-cat -a "$IMG" "$f" 2>&1 | tail -40
