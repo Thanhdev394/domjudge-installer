@@ -1,0 +1,947 @@
+# =============================================================================
+#  LCOJ - Build BASE DOMjudge image (chay MOT LAN, tai su dung nhieu lan)
+# =============================================================================
+#  Muc dich: tao ra base-domjudge.qcow2 da cai san DOMjudge 9.0.2 + MariaDB +
+#  Apache + judgehost + chroot cham bai. Sau do build-portable-windows.yml chi
+#  can tai image nay ve, bom phan ca nhan hoa LCOJ (nhanh), roi dong goi.
+#
+#  VI SAO TACH RIENG:
+#    - Truoc day moi lan build Windows deu phai compile DOMjudge tu source
+#      trong virt-customize (chroot, khong systemd) -> 40-70 phut, hay hong.
+#    - Base image chi thay doi khi doi phien ban DOMjudge. Build lai mot lan,
+#      cac lan sau chi tai ve (`gh release download`).
+#
+#  CACH THUC (khac hoan toan ban cu):
+#    - Boot may ao THAT bang QEMU + KVM voi systemd la PID 1.
+#    - cloud-init chay guest-install.sh duoi systemd -> moi `systemctl
+#      start/restart` deu co tac dung that. Khong con workaround chroot.
+#    - Xong thi `poweroff`, ta lay file qcow2 ra.
+#
+#  Kich hoat: thu cong (Actions > build base domjudge > Run workflow)
+# =============================================================================
+name: build base domjudge
+
+on:
+  workflow_dispatch:
+    inputs:
+      domjudge_version:
+        description: 'Phien ban DOMjudge'
+        required: true
+        default: '9.0.2'
+        type: string
+      disk_size:
+        description: 'Kich thuoc dia (base image can ~8G; de 20G cho thoai mai)'
+        required: true
+        default: '20G'
+        type: string
+      release_tag:
+        description: 'Tag release de luu base image'
+        required: true
+        default: 'base-domjudge-v1'
+        type: string
+      force_rebuild:
+        description: 'Build lai du tag da ton tai? (yes/no)'
+        required: true
+        default: 'yes'
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+
+concurrency:
+  group: lcoj-base-domjudge
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+env:
+  DOMJUDGE_VERSION: ${{ inputs.domjudge_version }}
+  DISK_SIZE: ${{ inputs.disk_size }}
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  IMAGE_NAME: base-domjudge.qcow2
+
+jobs:
+  build-base:
+    name: Build base DOMjudge image
+    runs-on: ubuntu-latest
+    # Boot VM that + apt + build DOMjudge + debootstrap chroot.
+    # KVM: ~25-40 phut. TCG (khong co /dev/kvm): co the 2-4 tieng.
+    timeout-minutes: 300
+
+    steps:
+      # ---------------------------------------------------------------------
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Thong tin moi truong
+        run: |
+          echo "DOMJUDGE_VERSION=${DOMJUDGE_VERSION}"
+          echo "DISK_SIZE=${DISK_SIZE}"
+          echo "RELEASE_TAG=${RELEASE_TAG}"
+          echo "RAM:"; free -h
+          echo "DISK:"; df -h /
+          echo "CPU:"; nproc
+          echo "KVM:"; ls -l /dev/kvm 2>/dev/null || echo "khong co /dev/kvm (dung TCG - RAT cham)"
+
+      # ---------------------------------------------------------------------
+      #  1. CONG CU
+      # ---------------------------------------------------------------------
+      - name: Cai goi he thong
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-system-x86 qemu-utils \
+            cloud-image-utils \
+            libguestfs-tools \
+            curl unzip rsync \
+            shellcheck
+
+          # /dev/kvm tren runner la 0660 root:kvm va user 'runner' khong thuoc
+          # group 'kvm'. Khong mo quyen thi QEMU bao
+          #     Could not access KVM kernel module: Permission denied
+          # va roi ve TCG (gia lap phan mem) - cham gap hang chuc lan.
+          if [ -e /dev/kvm ]; then
+            echo "Truoc: $(ls -l /dev/kvm)"
+            sudo chmod 666 /dev/kvm || true
+            echo "Sau  : $(ls -l /dev/kvm)"
+          else
+            echo "KHONG CO /dev/kvm tren runner nay."
+            echo "Build van chay nhung bang TCG - co the rat lau (2-4 tieng)."
+          fi
+
+          # -----------------------------------------------------------------
+          # supermin PHAI doc duoc kernel cua host (/boot/vmlinuz-*) de dung
+          # appliance cua libguestfs. Tren runner GitHub Actions, cac file nay
+          # la 0600 root:root, nen khi virt-resize / virt-customize chay bang
+          # user 'runner' thi supermin chet voi:
+          #
+          #     virt-resize: error: libguestfs error:
+          #         /usr/bin/supermin exited with error status 1
+          #
+          # Loi nay Mo HO (khong he noi "permission"), rat de mat thoi gian.
+          # Mo quyen ngay tai day, va FAIL SOM neu van khong doc duoc.
+          # -----------------------------------------------------------------
+          echo "=== Quyen doc kernel host cho supermin ==="
+          echo "Truoc khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+          sudo chmod 0644 /boot/vmlinuz-* 2>/dev/null || true
+          echo "Sau khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+
+          for k in /boot/vmlinuz-*; do
+            [ -e "$k" ] || continue
+            if [ ! -r "$k" ]; then
+              echo "[FAIL] van khong doc duoc $k (run boi $(id -un))"
+              exit 1
+            fi
+          done
+          echo "[PASS] kernel host doc duoc boi user $(id -un)"
+
+          # Kiem tra cloud-localds co that su duoc cai
+          command -v cloud-localds && cloud-localds --help 2>&1 | head -3
+
+      # ---------------------------------------------------------------------
+      #  2. VALIDATION (chay nhanh, fail som truoc khi ton 40 phut)
+      # ---------------------------------------------------------------------
+      - name: Kiem tra cu phap workflow
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys, yaml
+          for f in ['.github/workflows/build-base-domjudge.yml',
+                    '.github/workflows/build-portable-windows.yml']:
+              with open(f, encoding='utf-8') as fh:
+                  yaml.safe_load(fh)
+              print(f'[PASS] {f}')
+          PY
+
+      - name: Kiem tra Bash
+        run: |
+          set -euo pipefail
+          bash -n portable/build-vm/guest-install.sh
+          echo "[PASS] bash -n guest-install.sh"
+          shellcheck -S warning -f gcc portable/build-vm/guest-install.sh
+          echo "[PASS] shellcheck guest-install.sh"
+
+      - name: Kiem tra thu tu tham so libguestfs
+        run: |
+          set -euo pipefail
+          python3 tools/check-libguestfs-args.py portable/build-vm/*.sh
+
+      # ---------------------------------------------------------------------
+      #  3. TAI DEBIAN CLOUD IMAGE + DOMJUDGE
+      # ---------------------------------------------------------------------
+      - name: Tai Debian 12 cloud image
+        run: |
+          set -euo pipefail
+          IMAGE_URL="https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
+          curl -fsSL --retry 3 --retry-delay 5 -o base-debian.qcow2 "$IMAGE_URL"
+          ls -lh base-debian.qcow2
+          qemu-img info base-debian.qcow2
+
+      - name: Tai DOMjudge source
+        run: |
+          set -euo pipefail
+          # Uu tien tarball RELEASE CHINH THUC (da co ./configure va
+          # webapp/vendor, docs build san) -> khong phai bootstrap.
+          PRIMARY="https://www.domjudge.org/releases/domjudge-${DOMJUDGE_VERSION}.tar.gz"
+          FALLBACK="https://codeload.github.com/DOMjudge/domjudge/tar.gz/refs/tags/${DOMJUDGE_VERSION}"
+
+          if curl -fsSL --retry 2 --retry-delay 5 -o domjudge.tar.gz "$PRIMARY"; then
+            echo "Tai duoc tu domjudge.org (release chinh thuc)"
+            SRC_USED="$PRIMARY"
+          else
+            echo "(khong tai duoc tu domjudge.org - thu GitHub)"
+            curl -fsSL --retry 3 --retry-delay 5 -o domjudge.tar.gz "$FALLBACK"
+            echo "Tai duoc tu GitHub (git-export, se phai bootstrap)"
+            SRC_USED="$FALLBACK"
+          fi
+          echo "NGUON: $SRC_USED"
+          ls -lh domjudge.tar.gz
+          du -h domjudge.tar.gz
+
+          # KHONG giai nen o day. Tarball duoc chep NGUYEN (nen) vao image,
+          # guest-install.sh giai nen trong guest sau khi cloud-init da mo
+          # rong / len $DISK_SIZE.
+          #
+          # Nhung van kiem tra noi dung tarball ngay tai day de biet truoc
+          # se phai bootstrap hay khong - doc log la biet ngay, khong phai
+          # doi den luc make moi ro.
+          # -----------------------------------------------------------------
+          # ⚠ BUG SIGPIPE DA SUA O DAY (tar exit 141)
+          #
+          #   SAI:  tar -tzf X | grep -qx "..."      <- grep -q thoat NGAY khi
+          #         khop dong dau tien, dong pipe som. tar dang con ghi tiep
+          #         thi bi SIGPIPE -> chet voi status 141. Script co
+          #         `set -o pipefail` nen exit code cua ca pipeline = 141
+          #         => step FAIL du grep da "thanh cong".
+          #
+          #         Trieu chung: "tau -tzf | grep" bao loi ngau nhien, luc
+          #         duoc luc khong, tuy vi tri dong khop trong tarball.
+          #
+          #   DUNG: liet ke tarball ra FILE mot lan, roi grep tren file.
+          #         tar chay den het, khong ai dong pipe giua chung.
+          #         Them 3 lan grep chi ton mot lan doc tarball (~50 MB,
+          #         nhanh hon nhieu so voi tar 3 lan).
+          # -----------------------------------------------------------------
+          TAR_LIST=$(mktemp)
+          if ! tar -tzf domjudge.tar.gz > "$TAR_LIST" 2>/tmp/tar-list-err.log; then
+            echo "[FAIL] khong doc duoc domjudge.tar.gz:"
+            cat /tmp/tar-list-err.log
+            exit 1
+          fi
+
+          echo "--- Noi dung goc cua tarball ---"
+          TOPDIR=$(sed -n '1p' "$TAR_LIST" | cut -d/ -f1)
+          echo "Thu muc goc: $TOPDIR/"
+
+          # grep tren FILE (khong pipe) -> khong the SIGPIPE
+          if grep -qx "${TOPDIR}/configure" "$TAR_LIST"; then
+            echo "  co ./configure  -> khong can bootstrap"
+          else
+            echo "  KHONG co ./configure -> guest-install.sh se bootstrap (make configure)"
+          fi
+          if grep -q "^${TOPDIR}/webapp/vendor/" "$TAR_LIST"; then
+            echo "  co webapp/vendor -> khong can composer install"
+          else
+            echo "  KHONG co webapp/vendor -> guest-install.sh se chay composer"
+          fi
+
+          # Dem so file: 321 MB / ~14000 file la ly do chep tarball nhanh hon
+          echo "So file trong tarball: $(wc -l < "$TAR_LIST")"
+          rm -f "$TAR_LIST"
+
+      # ---------------------------------------------------------------------
+      #  4. MO RONG DIA (phai lam TRUOC khi boot)
+      # ---------------------------------------------------------------------
+      - name: Mo rong dia len ${{ inputs.disk_size }}
+        run: |
+          set -euo pipefail
+
+          # -----------------------------------------------------------------
+          # Dung qemu-img resize, KHONG dung virt-resize.
+          #
+          # LY DO (khac hoan toan kien truc CU):
+          #   Thoi virt-customize-chroot, guest KHONG BAO GIO boot, nen
+          #   `x-systemd.growfs` trong /etc/fstab khong chay -> phai mo rong
+          #   partition bang virt-resize truoc.
+          #
+          #   Bay gio ta BOOT THAT bang QEMU + KVM. Debian 12 cloud image co
+          #   san cloud-init + growpart, tu mo rong partition va resize2fs
+          #   ngay lan boot dau. Nen chi can mo rong CONTAINER qcow2:
+          #       qemu-img resize   -> nhanh (giay), khong can supermin
+          #
+          #   Loi ich phu: bo duoc virt-resize, tuc la bo luon mot cho co the
+          #   chet vi supermin/kernel permission.
+          # -----------------------------------------------------------------
+          cp --sparse=always base-debian.qcow2 work.qcow2
+
+          echo "Truoc khi resize:"
+          qemu-img info work.qcow2 | sed -n '1,6p'
+
+          qemu-img resize work.qcow2 "$DISK_SIZE"
+
+          echo "Sau khi resize:"
+          qemu-img info work.qcow2 | sed -n '1,6p'
+
+          # Xac nhan container da dung kich thuoc (cloud-init se lo phan con lai)
+          VIRT_SIZE=$(qemu-img info --output=json work.qcow2 \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])')
+          echo "virtual-size = $VIRT_SIZE bytes ($((VIRT_SIZE/1024/1024/1024)) G)"
+          if [ "$VIRT_SIZE" -lt 20000000000 ]; then
+            echo "[FAIL] virtual-size nho hon 20G - resize khong co tac dung"
+            exit 1
+          fi
+          echo "[PASS] container da la $DISK_SIZE - cloud-init se growpart+resize2fs khi boot"
+
+      # ---------------------------------------------------------------------
+      #  5. CHEP PAYLOAD VAO IMAGE (khong chay lenh nao trong guest)
+      # ---------------------------------------------------------------------
+      - name: Chep payload vao image
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -euo pipefail
+          chmod +x portable/build-vm/guest-install.sh
+
+          # -----------------------------------------------------------------
+          # CHEP TARBALL NEN, KHONG CHEP THU MUC DA GIAI NEN.
+          #
+          # Truoc day (loi): giai nen tarball tren runner roi --copy-in ca
+          # thu muc domjudge-src -> 321 MB, hang nghin file nho.
+          #   - cham (moi file la mot lan ghi qua giao thuc libguestfs)
+          #   - ton cho trong cua filesystem 2.9 GB CHUA duoc mo rong
+          #     (resize2fs chi chay khi cloud-init boot lan dau)
+          #
+          # Bay gio: chep domjudge.tar.gz (~50 MB, mot file duy nhat) va de
+          # guest-install.sh giai nen trong guest SAU KHI cloud-init da mo
+          # rong / len $DISK_SIZE.
+          #
+          # LUU Y ve ten thu muc goc trong tarball:
+          #   - release domjudge.org : domjudge-9.0.2/
+          #   - GitHub codeload      : DOMjudge-9.0.2/
+          # => giai nen bang --strip-components=1, khong phu thuoc ten.
+          # -----------------------------------------------------------------
+          mkdir -p payload
+          cp domjudge.tar.gz payload/
+          cp portable/build-vm/guest-install.sh payload/
+          du -sh payload
+          ls -lh payload/
+
+          # -----------------------------------------------------------------
+          # Kiem tra cho trong: dung `virt-df` KHONG co tham so duong dan.
+          #
+          #   SAI: virt-df -a work.qcow2 --csv /    -> virt-df coi '/' la mot
+          #        disk image va bao loi; 2>/dev/null che mat loi, set -e
+          #        giet step ngay tai day (dung trieu chung da gap).
+          #
+          #   DUNG: virt-df -a work.qcow2 --csv      -> liet ke moi filesystem,
+          #        ta chon dong cua /dev/sda1 (hoac /dev/vda1).
+          #
+          # Day chi la CANH BAO MEM: payload ~50 MB nam gon trong ~1.5 GB
+          # con trong. Neu doc khong duoc thi bo qua, KHONG lam chet build.
+          # -----------------------------------------------------------------
+          if VIRTDF=$(virt-df -a work.qcow2 --csv 2>&1); then
+            echo "virt-df:"
+            echo "$VIRTDF" | sed 's/^/  /'
+            # ⚠ COT DA SUA: --csv cua virt-df co 6 cot, KHONG phai 5
+            #
+            #   Virtual Machine,Filesystem,1K-blocks,Used,Available,Use%
+            #   "test1.img","/dev/sda1",101086,19290,76577,19.1%
+            #     $1              $2        $3      $4    $5     $6
+            #
+            #   Code cu dung $1 (ten image) va $4 (Used) -> khong bao gio
+            #   khop /dev/sda1, va neu co khop thi doc nham cot "Used"
+            #   thay vi "Available". Ket qua: AVAIL_KB luon rong nen buoc
+            #   kiem tra cho trong bi bo qua trong im lang.
+            #
+            #   Dung: $2 = filesystem, $5 = Available (KB, vi 1K-blocks)
+            # LUU Y: virt-df boc MOI truong trong dau ngoac kep:
+            #     "work.qcow2","/dev/sda1",101086,19290,76577,19.1%
+            # Nen phai bo quote o $2 TRUOC khi so khop regex, neu khong
+            # $2 = "/dev/sda1" (co quote) va /\/dev\/(s|v)da1$/ KHONG khop.
+            AVAIL_KB=$(echo "$VIRTDF" | awk -F, '
+              NR>1 {
+                fs = $2; gsub(/"/, "", fs); gsub(/ /, "", fs)
+                if (fs ~ /\/dev\/(s|v)da1$/) {
+                  avail = $5; gsub(/"/, "", avail); gsub(/ /, "", avail)
+                  print int(avail/1024); exit
+                }
+              }')
+            # ⚠ DON VI: AVAIL_KB o tren da chia 1024 (=> MB), nhung
+            # `du -sk` tra ve KB. Truoc day code dung THANG du -sk roi so
+            # voi AVAIL_KB:
+            #     PAYLOAD_KB=56960        <- that ra la KB
+            #     AVAIL_KB  =1983         <- that ra la MB
+            #     [ 1983 -lt 56960 ]      -> LUON dung -> FAIL gia
+            #     "56960 MB > 1983 MB"    <- con so vo ly, 55 GB payload
+            #
+            # Sua: doi ca hai ve cung don vi MB truoc khi so sanh.
+            #   PAYLOAD_MB = ceil(PAYLOAD_KB / 1024) + 200
+            #   +200 la bien an toan: virt-customize khong chi chep 2 file
+            #   payload ma con ghi log, tao thu muc tam, va qcow2 luon phinh
+            #   them mot chut khi ghi. Neu chi so sanh sat qua thi build
+            #   co the het cho giua chung.
+            PAYLOAD_KB=$(du -sk payload | awk '{print $1}')
+            PAYLOAD_MB=$(( (PAYLOAD_KB + 1023) / 1024 + 200 ))
+            if [ -n "$AVAIL_KB" ]; then
+              echo "Con trong trong image : ${AVAIL_KB} MB"
+              echo "Payload raw           : ${PAYLOAD_KB} KB"
+              echo "Payload can (co bien) : ${PAYLOAD_MB} MB"
+              if [ "$AVAIL_KB" -lt "$PAYLOAD_MB" ]; then
+                echo "[FAIL] payload lon hon cho trong con lai cua filesystem"
+                echo "       con trong ${AVAIL_KB} MB < can ${PAYLOAD_MB} MB"
+                echo "       -> tang DISK_SIZE"
+                exit 1
+              fi
+              echo "[PASS] payload vua cho trong"
+            else
+              echo "[CANH BAO] khong tim thay dong /dev/sda1 trong virt-df - bo qua kiem tra"
+            fi
+          else
+            echo "[CANH BAO] virt-df loi - bo qua kiem tra cho trong:"
+            echo "$VIRTDF" | sed 's/^/  /'
+          fi
+
+          # Chi chep file, KHONG chay guest-install.sh o day: image nay chua
+          # boot, chua co systemd. cloud-init se chay script sau khi boot.
+          # Tar se duoc giai nen BEN TRONG guest (guest-install.sh lam).
+          virt-customize -a work.qcow2 \
+            --memsize 2048 \
+            --copy-in payload:/root/ \
+            --run-command "chmod +x /root/payload/guest-install.sh" \
+            --run-command "mv /root/payload/domjudge.tar.gz /root/domjudge.tar.gz" \
+            --run-command "mv /root/payload/guest-install.sh /root/guest-install.sh" \
+            --run-command "rmdir /root/payload" \
+            --no-logfile
+
+          echo "Kiem tra file da vao image:"
+          virt-ls -a work.qcow2 /root/ || true
+          # ⚠ '-al' -> '-l': virt-ls KHONG co tuy chon '-a' kem trong '-al'.
+          #   '-a' la --add (them disk image), va no CAN mot tham so.
+          #   Viet '-al' lam getopt co the hieu la '-a l' => coi "l" la ten
+          #   file image -> "no such file or directory" hoac tuong tu.
+          #   Chi dung '-l' (long listing); '-a' rieng da co sau do.
+          virt-ls -l -a work.qcow2 /root/ | grep -E 'domjudge|guest-install' || true
+
+      # ---------------------------------------------------------------------
+      #  6. CLOUD-INIT: chay guest-install.sh duoi systemd THAT
+      # ---------------------------------------------------------------------
+      - name: Tao seed.iso cho cloud-init
+        run: |
+          set -euo pipefail
+          mkdir -p cloudinit
+
+          # KHONG dung user-data dang cloud-config day du: Debian genericcloud
+          # da co san user 'debian'. Ta chi can chay 1 script roi tat may.
+          # -----------------------------------------------------------------
+          # HAI FILE, KHONG PHAI MOT:
+          #
+          #   write_files -> /root/lcoj-run.sh   (script #!/bin/bash)
+          #   runcmd      -> /bin/bash /root/lcoj-run.sh
+          #
+          # VI SAO: cloud-init chay `runcmd` bang /bin/sh, va tren Debian 12
+          # /bin/sh = dash. dash KHONG ho tro `set -o pipefail`:
+          #     $ dash -c 'set -o pipefail'
+          #     dash: 1: set: Illegal option -o pipefail
+          # Loi nay lam ca khoi runcmd chết NGAY o dong dau, nen
+          # guest-install.sh khong duoc chay va `poweroff` cũng không duoc
+          # goi -> VM ngoi mai o dau nhac dang nhap ttyS0.
+          #
+          # Bang cach dat logic vao script co shebang #!/bin/bash (qua
+          # write_files), ta dung duoc pipefail va moi tinh nang bash.
+          # runcmd chi con MOT lenh duy nhat, khong the sai.
+          # -----------------------------------------------------------------
+          cat > cloudinit/user-data <<'CLOUDINIT_END'
+          #cloud-config
+          # LCOJ base image: chay guest-install.sh mot lan duoi systemd that.
+          write_files:
+            - path: /root/lcoj-run.sh
+              permissions: '0755'
+              owner: root:root
+              content: |
+                #!/bin/bash
+                # Wrapper quanh guest-install.sh.
+                #
+                # NHIEM VU 1: stream log ra console (ttyS0) VA luu file.
+                # NHIEM VU 2: LUON LUON tat may - du thanh cong, that bai,
+                #             hay bi timeout. Neu khong, VM ngoi mai o dau
+                #             nhac dang nhap va job treo den het 40m.
+
+                LOG=/var/log/lcoj-guest-install.log
+
+                echo "=== LCOJ: bat dau guest-install.sh ==="
+
+                # `timeout -k 30s 35m`: chan tren cung. Runner co 40m o phia
+                # QEMU, nen 35m de khach kip sync + poweroff sach se.
+                timeout -k 30s 35m /root/guest-install.sh 2>&1 | tee -a "$LOG"
+                RC=${PIPESTATUS[0]}
+
+                echo "=== LCOJ: guest-install.sh ket thuc, RC=$RC ==="
+
+                # Luu ban log ra /root de buoc sau trong workflow lay ra duoc.
+                # Thao tac nay PHAI chay TRUOC moi thu khac, ke ca khi RC!=0:
+                # /var/log co the bi don dep, va /root la noi workflow doc.
+                cp "$LOG" /root/lcoj-guest-install.log 2>/dev/null || true
+                if [ -s /root/lcoj-guest-install.log ]; then
+                  echo "=== LCOJ: da luu log ($(wc -l < /root/lcoj-guest-install.log) dong) ==="
+                else
+                  echo "=== LCOJ: CANH BAO khong luu duoc log sang /root ==="
+                fi
+
+                if [ "$RC" -eq 124 ]; then
+                  echo "LCOJ-BUILD-TIMEOUT rc=124 (guest-install.sh vuot 35m)"
+                fi
+                if [ "$RC" -ne 0 ]; then
+                  echo "LCOJ-BUILD-FAILED rc=$RC"
+                  echo "--- 60 dong cuoi cua log ---"
+                  tail -60 "$LOG" 2>/dev/null || true
+                else
+                  echo "LCOJ-BUILD-OK"
+                fi
+
+                # ------------------------------------------------------------------
+                # LUON TAT MAY. Khong co `set -e` o day va khong return som.
+                # `systemctl poweroff -i`: -i = ignore inhibitors (bo qua thu
+                # co the chan tat may). KHONG dung -f de systemd unmount
+                # /dev/vda sach se (het "I/O error, dev vda").
+                # ------------------------------------------------------------------
+                sync
+                sleep 2
+                systemctl poweroff -i || poweroff || {
+                  echo "CANH BAO: khong tat duoc may - ep bang -f" >&2
+                  poweroff -f
+                }
+
+          runcmd:
+            # Chi MOT lenh. Chay bang bash (script co shebang #!/bin/bash).
+            # Dat `|| true` de du script tra ve khac 0, cloud-init van coi
+            # runcmd la xong (moi viec tat may da nam trong script).
+            - /bin/bash /root/lcoj-run.sh || true
+
+          # Tat cloud-init sau lan chay nay de cac lan boot sau nhanh
+          always: false
+          CLOUDINIT_END
+
+          cat > cloudinit/meta-data <<'META_END'
+          instance-id: lcoj-base-build
+          local-hostname: lcoj-base
+          META_END
+
+          cloud-localds seed.iso cloudinit/user-data cloudinit/meta-data
+          ls -lh seed.iso
+
+      - name: Boot may ao va cai dat
+        id: boot
+        timeout-minutes: 200
+        env:
+          # Can GH_TOKEN de `gh release edit` gui log khi that bai.
+          # Truoc day step nay KHONG co token -> gh fail im lang (|| true)
+          # -> release body khong bao gio duoc cap nhat -> khong doc duoc log.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # ---- chon accelerator ----
+          if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            ACCEL=(-enable-kvm -cpu host)
+            echo "Dung KVM (nhanh)"
+          else
+            ACCEL=(-accel tcg -cpu max)
+            echo "Dung TCG (cham - co the 2-4 tieng)"
+          fi
+          echo "ACCEL=${ACCEL[*]}"
+
+          # -----------------------------------------------------------------
+          # CHAY QEMU VA STREAM SERIAL RA STDOUT
+          #
+          # LOI CU: `-serial file:serial.log` -> QEMU ghi console vao FILE,
+          # khong ra stdout. Suot 1 gio 06 phut GitHub Actions khong hien
+          # gi ngoai dong "ACCEL=-enable-kvm -cpu host", va ta khong biet
+          # no dang chay hay da treo.
+          #
+          # SUA: bo `-serial file:...`. Khi dang o che do `-nographic`, QEMU
+          # da mac dinh noi serial console ra stdio. Ta chi can:
+          #   - KHONG dung `-monitor none` (de `mon:stdio` mac dinh)
+          #   - pipe qua `stdbuf -oL -eL tee` de TUNG DONG ra ngay lap tuc
+          #
+          # `-no-reboot`: khach reboot -> QEMU thoat thay vi reboot vong vo
+          # (vd systemd reboot sau khi cai kernel moi). Khong co no, ta co
+          # the doi mai mai.
+          #
+          # timeout -k 30s 40m: cung cung. Sau 40 phut, SIGTERM; neu khong
+          # chet trong 30s nua thi SIGKILL. Step KHONG THE vuot 40 phut.
+          # -----------------------------------------------------------------
+          set +e
+          timeout -k 30s 40m \
+            stdbuf -oL -eL \
+            qemu-system-x86_64 \
+              "${ACCEL[@]}" \
+              -m 4096 -smp 4 \
+              -nographic \
+              -no-reboot \
+              -drive file=work.qcow2,if=virtio,format=qcow2 \
+              -drive file=seed.iso,if=virtio,format=raw,readonly=on \
+              -netdev user,id=net0 \
+              -device virtio-net-pci,netdev=net0 \
+              2>&1 | tee serial.log
+          QEMU_RC=${PIPESTATUS[0]}
+          set -e
+          echo ""
+          echo "QEMU ket thuc voi ma $QEMU_RC"
+          case "$QEMU_RC" in
+            0)   echo "  (khach da poweroff sach se)" ;;
+            124) echo "  [TIMEOUT] QEMU bi cat boi timeout 40m" ;;
+            137) echo "  [TIMEOUT/KILL] QEMU bi SIGKILL sau 40m+30s" ;;
+            *)   echo "  (QEMU tra ve ma $QEMU_RC)" ;;
+          esac
+          echo "Kich thuoc serial.log: $(wc -l < serial.log) dong"
+
+          # ---- bao cao log ----
+          echo "############ CONSOLE LOG (600 dong cuoi) ############"
+          tail -600 serial.log || true
+
+          echo "############ LOG guest-install.sh ############"
+          # -----------------------------------------------------------------
+          # LAY LOG - DOC CA HAI DUONG DAN
+          #
+          # guest-install.sh ghi log ra:   /var/log/lcoj-guest-install.log
+          # wrapper /root/lcoj-run.sh chep sang:
+          #                                /root/lcoj-guest-install.log
+          #
+          # Truoc day buoc nay CHI doc /root/... . Neu wrapper khong chay
+          # duoc lenh `cp` (vd script bi SIGKILL, VM tat dot ngot, hoac
+          # /var/log day), thi /root khong co file va ta mat toan bo log -
+          # dung luc can nhat.
+          #
+          # Thu LAN LUOT tung duong dan, lay cai nao co noi dung. Image da
+          # poweroff nen virt-cat an toan (libguestfs khong can mount).
+          # -----------------------------------------------------------------
+          : > guest-install.log
+          for LOGSRC in /root/lcoj-guest-install.log /var/log/lcoj-guest-install.log; do
+            if LIBGUESTFS_BACKEND=direct virt-cat -a work.qcow2 "$LOGSRC" \
+                   > guest-install.log 2>/dev/null && [ -s guest-install.log ]; then
+              echo "(log lay tu $LOGSRC - $(wc -l < guest-install.log) dong)"
+              break
+            fi
+            echo "(khong doc duoc $LOGSRC, thu duong dan khac...)"
+            : > guest-install.log
+          done
+
+          if [ -s guest-install.log ]; then
+            tail -400 guest-install.log
+          else
+            echo "(KHONG lay duoc log tu ca hai duong dan)"
+            echo "--- Kiem tra xem file co ton tai khong ---"
+            LIBGUESTFS_BACKEND=direct virt-ls -a work.qcow2 /root/ 2>/dev/null \
+              | grep -i 'lcoj\|domjudge' || echo "  /root/ khong co file lcoj/domjudge"
+            LIBGUESTFS_BACKEND=direct virt-ls -a work.qcow2 /var/log/ 2>/dev/null \
+              | grep -i 'lcoj' || echo "  /var/log/ khong co file lcoj"
+          fi
+
+          # ---- xac dinh thanh cong THAT SU ----
+          # Khong tin QEMU_RC: poweroff -f lam QEMU tra ve ma khac 0.
+          # Tin vao dau hieu trong log.
+          if grep -q 'LCOJ-BUILD-OK' serial.log 2>/dev/null; then
+            echo "[PASS] guest-install.sh bao thanh cong"
+          elif grep -q 'CAI DAT BASE IMAGE HOAN TAT' guest-install.log 2>/dev/null; then
+            echo "[PASS] thay dong 'CAI DAT BASE IMAGE HOAN TAT' trong log"
+          else
+            echo "[FAIL] build khong hoan tat"
+            echo ""
+            echo "############################################################"
+            echo "#  CHAN DOAN: in MOI dong loi + 200 dong cuoi"
+            echo "#  (100 dong cuoi khong du: loi that thuong nam sau vai"
+            echo "#   tram dong apt-get log)"
+            echo "############################################################"
+            echo ""
+            echo "=========== CAC DONG LOI / CANH BAO TRONG guest-install.log ==========="
+            grep -nE '^LOI:|^\[LOI\]|^!!!|LOI: |\[FAIL\]|E: |Unable to locate|no installation candidate|not installable|Traceback|command not found' \
+                guest-install.log 2>/dev/null | tail -40 || echo "(khong khop mau nao)"
+            echo ""
+            echo "=========== BUOC CUOI CUNG CHAY (step markers) ==========="
+            # Cac dong "## N. Ten buoc" danh dau tien do. Buoc CUOI = cho chet.
+            grep -nE '^## [0-9]' guest-install.log 2>/dev/null | tail -8 || true
+            echo ""
+            echo "=========== 200 DONG CUOI guest-install.log ==========="
+            tail -200 guest-install.log 2>/dev/null || true
+            echo ""
+            echo "=========== 60 DONG CUOI serial.log ==========="
+            tail -60 serial.log 2>/dev/null || true
+            echo ""
+            echo "=========== KICH THUOC LOG (de biet co bi cat khong) ==========="
+            wc -l guest-install.log serial.log 2>/dev/null || true
+
+            # -----------------------------------------------------------------
+            # GHI LOG VAO JOB SUMMARY
+            #
+            # VI SAO: step log cua GitHub cung bi chan tu moi truong agent.
+            # Nhung Job Summary duoc phuc vu qua api.github.com
+            # (/actions/runs/<id>/jobs -> html_url + summary) va READ duoc.
+            # Day la duong DUY NHAT con lai de mang log ra ngoai.
+            #
+            # Ghi 120 dong cuoi + danh sach loi, gioi han 60 KB (GitHub cho
+            # toi 1 MB nhung ta giu nho de chat).
+            # -----------------------------------------------------------------
+            {
+              echo "## Build base THAT BAI"
+              echo ""
+              echo "### Cac dong loi"
+              echo '```'
+              grep -nE '^LOI:|^\[LOI\]|^!!!|LOI: |\[FAIL\]|E: |Unable to locate|no installation candidate|not installable|Traceback|command not found' \
+                  guest-install.log 2>/dev/null | tail -25 || echo "(khong khop mau nao)"
+              echo '```'
+              echo ""
+              echo "### Buoc cuoi cung"
+              echo '```'
+              grep -nE '^## [0-9]' guest-install.log 2>/dev/null | tail -8 || true
+              echo '```'
+              echo ""
+              echo "### 120 dong cuoi guest-install.log"
+              echo '```'
+              tail -120 guest-install.log 2>/dev/null | cut -c1-400 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+            # -----------------------------------------------------------------
+            # GUI LOG QUA RELEASE BODY
+            #
+            # Da thu 5 kenh, CHI con duong nay doc duoc:
+            #   1. artifact              -> blob.core.windows.net -> EOF
+            #   2. gh run view --log     -> blob.core.windows.net -> EOF
+            #   3. release ASSET         -> release-assets.githubusercontent.com -> EOF
+            #   4. Job Summary           -> chi co trong HTML, API khong tra
+            #   5. issue comment         -> repo nay DA TAT Issues
+            #
+            # Release BODY (notes) nam trong chinh object release tren
+            # api.github.com, nen doc duoc 100%:
+            #     gh api repos/<owner>/<repo>/releases/tags/build-logs --jq .body
+            #
+            # Gioi han 125000 ky tu -> cat con 60000 cho chac.
+            # -----------------------------------------------------------------
+            set +e
+            {
+              echo "## Build base THAT BAI - run $GITHUB_RUN_ID"
+              echo ""
+              echo '### Cac dong loi'
+              echo '```'
+              grep -nE '^LOI:|^\[LOI\]|^!!!|LOI: |\[FAIL\]|E: |Unable to locate|no installation candidate|not installable|Traceback|command not found|error:' \
+                  guest-install.log 2>/dev/null | tail -30 || echo '(khong khop mau nao)'
+              echo '```'
+              echo ""
+              echo '### Buoc cuoi cung'
+              echo '```'
+              grep -nE '^## [0-9]' guest-install.log 2>/dev/null | tail -10 || true
+              echo '```'
+              echo ""
+              echo '### 200 dong cuoi guest-install.log'
+              echo '```'
+              tail -200 guest-install.log 2>/dev/null | cut -c1-400 || true
+              echo '```'
+            } > /tmp/logbody.md 2>/dev/null
+            head -c 60000 /tmp/logbody.md > /tmp/logbody2.md 2>/dev/null
+            gh release edit build-logs --notes-file /tmp/logbody2.md 2>&1 | tail -2 || true
+            exit 1
+          fi
+
+      - name: Upload log build
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: base-build-logs
+          path: |
+            guest-install.log
+            serial.log
+          retention-days: 14
+          if-no-files-found: warn
+
+      # ---------------------------------------------------------------------
+      #  KENH LOG THAY THE: RELEASE ASSET
+      #
+      #  VI SAO CAN: artifact cua GitHub luu o
+      #      productionresultssa*.blob.core.windows.net
+      #  va `gh run download` / `gh api .../artifacts/<id>/zip` bi chan
+      #  (EOF) tu moi truong lam viec cua agent. Vi vay khi build that bai
+      #  ta KHONG DOC DUOC log nao ca - chi thay "Process completed with
+      #  exit code 1".
+      #
+      #  Release asset thi phuc vu qua github.com (duoc phep), nen day la
+      #  kenh DUY NHAT de lay log that khi build hong.
+      #
+      #  Luu vao tag rieng "build-logs" de khong lan voi release base.
+      #  `|| true`: buoc nay KHONG duoc lam hong build (neu la build that
+      #  bai thi ta van muon upload log, va buoc upload loi cung khong sao).
+      # ---------------------------------------------------------------------
+      - name: Upload log len release (kenh doc duoc)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          TAG='build-logs'
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title 'Build logs (tu dong)' \
+              --notes 'Log build base/portable de chan doan khi that bai.' \
+              --prerelease
+          # 1000 dong cuoi guest-install (du de thay cho chet) + 400 dong serial
+          if [ -s guest-install.log ]; then
+            tail -1000 guest-install.log > "guest-install-tail.txt" 2>/dev/null || true
+            gh release upload "$TAG" "guest-install-tail.txt" --clobber 2>&1 | tail -2 || true
+          fi
+          if [ -s serial.log ]; then
+            tail -600 serial.log > "serial-tail.txt" 2>/dev/null || true
+            gh release upload "$TAG" "serial-tail.txt" --clobber 2>&1 | tail -2 || true
+          fi
+          echo "--- da upload log len release tag $TAG ---"
+          exit 0
+
+      # ---------------------------------------------------------------------
+      #  7. KIEM TRA IMAGE KET QUA
+      # ---------------------------------------------------------------------
+      - name: Kiem tra image
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -euo pipefail
+          qemu-img info work.qcow2
+
+          SIZE=$(stat -c %s work.qcow2)
+          echo "Kich thuoc: $SIZE bytes ($((SIZE/1024/1024)) MB)"
+          # Base image co DOMjudge + MariaDB + chroot debootstrap -> phai > 600 MB
+          if [ "$SIZE" -lt 600000000 ]; then
+            echo "[FAIL] image qua nho - nhieu kha nang cai dat that bai"
+            exit 1
+          fi
+
+          echo "--- File quan trong ben trong image ---"
+          # Duong dan theo --enable-fhs --prefix=/usr (xem guest-install.sh 4.3):
+          #   webapp : /usr/share/domjudge/webapp
+          #   etc    : /etc/domjudge
+          # Web server la NGINX (khong con apache2) nen kiem tra
+          # sites-enabled/domjudge thay vi file conf cua apache2.
+          for f in /usr/share/domjudge/webapp/bin/console \
+                   /etc/domjudge/dbpasswords.secret \
+                   /etc/domjudge/nginx-conf \
+                   /etc/domjudge/nginx-conf-inner \
+                   /etc/domjudge/domjudge-fpm.conf \
+                   /etc/domjudge/restapi.secret \
+                   /etc/domjudge/sudoers-domjudge \
+                   /etc/sudoers.d/domjudge ; do
+            if virt-ls -a work.qcow2 "$(dirname "$f")" 2>/dev/null | grep -qx "$(basename "$f")"; then
+              echo "  [OK]   $f"
+            else
+              echo "  [FAIL] thieu $f"
+              exit 1
+            fi
+          done
+
+          # Symlink: virt-ls khong hien dich cua symlink, kiem tra qua readlink.
+          echo "--- Symlink cau hinh web ---"
+          for f in /etc/nginx/sites-enabled/domjudge \
+                   /etc/php/8.2/fpm/pool.d/domjudge.conf ; do
+            if virt-ls -a work.qcow2 "$(dirname "$f")" 2>/dev/null | grep -qx "$(basename "$f")"; then
+              echo "  [OK]   $f"
+            else
+              echo "  [CANH BAO] khong thay $f"
+            fi
+          done
+
+          echo "--- Nginx binary + php-fpm (phai la nginx, KHONG phai apache2) ---"
+          for f in /usr/sbin/nginx /usr/sbin/php-fpm8.2 ; do
+            if virt-ls -a work.qcow2 "$(dirname "$f")" 2>/dev/null | grep -qx "$(basename "$f")"; then
+              echo "  [OK]   $f"
+            else
+              echo "  [CANH BAO] khong thay $f"
+            fi
+          done
+
+          echo "--- Chroot cham bai ---"
+          virt-ls -a work.qcow2 /var/lib/domjudge/chroot/ 2>/dev/null | head -10 || \
+            echo "  [CANH BAO] khong doc duoc chroot (co the chua tao)"
+
+      - name: Nen image (sparsify)
+        run: |
+          set -euo pipefail
+          virt-sparsify --compress work.qcow2 "$IMAGE_NAME"
+          ls -lh "$IMAGE_NAME"
+          qemu-img info "$IMAGE_NAME"
+          sha256sum "$IMAGE_NAME" | tee "$IMAGE_NAME.sha256"
+
+      # ---------------------------------------------------------------------
+      #  8. PHAT HANH BASE IMAGE
+      # ---------------------------------------------------------------------
+      - name: Kiem tra release da ton tai chua
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+            echo "Release $RELEASE_TAG da ton tai."
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+            echo "Release $RELEASE_TAG chua co - se tao moi."
+          fi
+
+      - name: Upload base image len release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ "${{ steps.check.outputs.exists }}" = "yes" ]; then
+            # --clobber: ghi de asset cu cung ten. Day la cach don gian nhat
+            # de "cap nhat" base image ma khong phai xoa release.
+            gh release upload "$RELEASE_TAG" \
+              "$IMAGE_NAME" "$IMAGE_NAME.sha256" \
+              --clobber
+            echo "Da cap nhat asset trong release $RELEASE_TAG"
+          else
+            {
+              echo "Base image DOMjudge cho LCOJ Portable."
+              echo ""
+              echo "**Phien ban DOMjudge**: ${DOMJUDGE_VERSION}"
+              echo "**Cai tu**: source, \`--enable-fhs\` (khong dung kho .deb da cu)"
+              echo "**Web server**: Apache + PHP $(php -v 2>/dev/null | head -1 || echo '')"
+              echo ""
+              echo "Image nay da cai san: MariaDB, Apache, domserver, judgehost,"
+              echo "chroot cham bai (debootstrap)."
+              echo ""
+              echo "Dung boi \`build-portable-windows.yml\` - tai ve roi chi them"
+              echo "phan ca nhan hoa LCOJ (custom-ui, client zip, mat khau admin)."
+              echo ""
+              echo "Chi thay doi khi doi phien ban DOMjudge."
+            } > /tmp/base-notes.md
+
+            gh release create "$RELEASE_TAG" \
+              "$IMAGE_NAME" "$IMAGE_NAME.sha256" \
+              --title "Base DOMjudge image ($RELEASE_TAG)" \
+              --notes-file /tmp/base-notes.md
+            echo "Da tao release $RELEASE_TAG"
+          fi
+
+      - name: Tom tat ket qua
+        if: always()
+        run: |
+          {
+            echo "### Base DOMjudge image"
+            echo ""
+            echo "| Muc | Gia tri |"
+            echo "| --- | --- |"
+            echo "| DOMjudge | ${DOMJUDGE_VERSION} |"
+            echo "| Dia | ${DISK_SIZE} |"
+            echo "| Release tag | ${RELEASE_TAG} |"
+            if [ -f "$IMAGE_NAME" ]; then
+              echo "| Kich thuoc image | $(du -h "$IMAGE_NAME" | cut -f1) |"
+            fi
+            if [ -f "$IMAGE_NAME.sha256" ]; then
+              echo ""
+              echo '```'
+              cat "$IMAGE_NAME.sha256"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

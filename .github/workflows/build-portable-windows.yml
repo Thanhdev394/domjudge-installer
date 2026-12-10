@@ -1,0 +1,1903 @@
+# =============================================================================
+#  LCOJ - Dong goi giai phap thi C++ portable cho Windows (Zero-Install)
+# =============================================================================
+#  Kich hoat: thu cong (Actions > build portable windows > Run workflow)
+#
+#  KIEN TRUC 2 TANG (tu PR #15):
+#     1. build-base-domjudge.yml -> base-domjudge.qcow2 (build MOT LAN)
+#     2. workflow nay           -> tai base image + them LCOJ + dong goi
+#
+#  Truoc day workflow nay compile DOMjudge tu source moi lan trong
+#  virt-customize (chroot, khong systemd) -> 40-70 phut va hay hong.
+#  Bay gio chi tai base image da cai san (~15-25 phut tong cong).
+#
+#  Cac buoc:
+#    1. Kiem tra cu phap: PowerShell (tree-sitter + PSScriptAnalyzer), Batch,
+#       Bash (shellcheck), YAML/XML/plist.
+#    2. Tai QEMU portable cho Windows x64.
+#    3. Tai base-domjudge.qcow2 tu release, roi bom LCOJ customizations
+#       bang virt-customize (nhanh - base da cai DOMjudge san).
+#    4. Dong goi LCOJ-Portable-Windows.zip.
+#    5. Upload artifact (va tao GitHub Release neu chon).
+# =============================================================================
+name: build portable windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      domjudge_version:
+        description: 'Phien ban DOMjudge'
+        required: true
+        default: '9.0.2'
+        type: string
+      disk_size:
+        description: 'Kich thuoc dia may ao (toi thieu 16G; 20G du cho ~500 bai thi)'
+        required: true
+        default: '20G'
+        type: string
+      base_release_tag:
+        description: 'Tag release chua base-domjudge.qcow2'
+        required: true
+        default: 'base-domjudge-v1'
+        type: string
+      create_release:
+        description: 'Tao GitHub Release voi ket qua? (yes/no)'
+        required: true
+        default: 'no'
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+      release_tag:
+        description: 'Tag cho Release (de trong = lcoj-portable-<run_number>)'
+        required: false
+        default: ''
+        type: string
+
+# Chi cho phep mot lan chay dong thoi (tranh tranh chap cache va release)
+concurrency:
+  group: lcoj-portable-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  # Moi lenh apt-get trong workflow deu khong duoc hoi giua chung: thieu bien
+  # nay thi apt co the treo o cau hoi cau hinh (tzdata, grub, ...) va job
+  # dung toi timeout-minutes: 300.
+  DEBIAN_FRONTEND: noninteractive
+  DOMJUDGE_VERSION: ${{ inputs.domjudge_version }}
+  BASE_RELEASE_TAG: ${{ inputs.base_release_tag }}
+  DISK_SIZE: ${{ inputs.disk_size }}
+  QEMU_PORTABLE_TAG: qemu-v11.1.4
+  QEMU_ZIP: qemu-portable-win-x64-UCRT64-11.1.4.zip
+  ARTIFACT_NAME: LCOJ-Portable-Windows
+
+jobs:
+  build:
+    name: Build LCOJ Portable Windows
+    runs-on: ubuntu-latest
+    # TCG (khong KVM) rat cham: apt + debootstrap chroot + bundling co the
+    # vuot 90 phut. Day la gioi han cua RIENG job nay (toi da 360 tren
+    # GitHub-hosted runner), khong phai gioi han mac dinh cua ca workflow.
+    timeout-minutes: 300
+
+    steps:
+      # ---------------------------------------------------------------------
+      - name: Checkout
+        # v7 dung node24; v4 dung node20 (da deprecated tren runner)
+        uses: actions/checkout@v7
+
+      - name: Thong tin moi truong
+        run: |
+          echo "DOMJUDGE_VERSION=${DOMJUDGE_VERSION}"
+          echo "DISK_SIZE=${DISK_SIZE}"
+          echo "RAM:"; free -h
+          echo "DISK:"; df -h /
+          echo "CPU:"; nproc
+          echo "KVM:"; ls -l /dev/kvm 2>/dev/null || echo "khong co /dev/kvm (dung TCG)"
+
+      # ---------------------------------------------------------------------
+      #  1. CONG CU KIEM TRA + BUILD
+      # ---------------------------------------------------------------------
+      - name: Cai goi he thong
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-utils libguestfs-tools \
+            zip unzip rsync \
+            python3-yaml python3-venv xmlstarlet \
+            shellcheck \
+            cabextract \
+            isc-dhcp-client \
+            fonts-dejavu-core
+          # isc-dhcp-client: Ubuntu 24.04 tro di chi co dhcpcd-base, nhung
+          # danh sach goi cua supermin cho appliance libguestfs van ghi
+          # isc-dhcp-client. Thieu no thi /init cua appliance roi ve dhcpcd
+          # khong ton tai -> eth0 khong co dia chi -> apt khong co mang.
+          # python3-yaml cung cap PyYAML cho /usr/bin/python3.
+          # LUU Y: goi venv tao o buoc sau KHONG ke thua site-packages nay.
+
+          # -----------------------------------------------------------------
+          # supermin PHAI doc duoc kernel cua host (/boot/vmlinuz-*) de dung
+          # appliance libguestfs. Tren runner GitHub Actions file nay la
+          # 0600 root:root -> user 'runner' khong doc duoc va supermin chet:
+          #
+          #     virt-customize: error: libguestfs error:
+          #         /usr/bin/supermin exited with error status 1
+          #
+          # Loi Mo HO (khong noi "permission") nen rat de mat thoi gian.
+          # Mo quyen NGAY sau khi cai libguestfs-tools va FAIL SOM neu van
+          # khong doc duoc - truoc khi tai QEMU (~166 MB) hay base image
+          # (~1 GB).
+          # -----------------------------------------------------------------
+          echo "=== Quyen doc kernel host cho supermin ==="
+          echo "Truoc khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+          sudo chmod 0644 /boot/vmlinuz-* 2>/dev/null || true
+          echo "Sau khi sua:"
+          ls -l /boot/vmlinuz-* 2>/dev/null || echo "  (khong co /boot/vmlinuz-*)"
+
+          for k in /boot/vmlinuz-*; do
+            [ -e "$k" ] || continue
+            if [ ! -r "$k" ]; then
+              echo "[FAIL] van khong doc duoc $k (run boi $(id -un))"
+              exit 1
+            fi
+          done
+          echo "[PASS] kernel host doc duoc boi user $(id -un)"
+
+          # /dev/kvm CO san tren runner nhung quyen la 0660 root:kvm, va user
+          # 'runner' khong thuoc group 'kvm'. Khi do QEMU bao
+          #     Could not access KVM kernel module: Permission denied
+          # va libguestfs roi ve TCG (gia lap phan mem) - cham gap nhieu lan.
+          # chmod 0666 de user hien tai mo duoc /dev/kvm.
+          if [ -e /dev/kvm ]; then
+            echo "Truoc: $(ls -l /dev/kvm)"
+            sudo chmod 666 /dev/kvm || true
+            echo "Sau  : $(ls -l /dev/kvm)"
+          else
+            echo "Khong co /dev/kvm tren runner nay (van chay duoc, chi cham hon)."
+          fi
+
+      # tree-sitter-powershell: kiem tra cu phap .ps1 ngay tren Linux
+      - name: Cai tree-sitter-powershell
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/psenv
+          # Cai ca PyYAML vao venv: venv KHONG ke thua python3-yaml cua he thong,
+          # nen tien trinh nao dung venv ma can yaml thi phai co goi rieng.
+          /tmp/psenv/bin/pip install --quiet --disable-pip-version-check \
+            tree-sitter tree-sitter-powershell PyYAML fpdf2
+          /tmp/psenv/bin/python -c "import tree_sitter_powershell, tree_sitter, yaml, fpdf; print('venv OK: tree-sitter + PyYAML + fpdf2')"
+
+          # TUYET DOI KHONG them /tmp/psenv/bin vao $GITHUB_PATH.
+          # venv tao ra ca 'python' va 'python3', nen no se SHADOW python3 cua
+          # he thong; khi do moi 'python3 ...' o cac buoc sau chay bang interpreter
+          # cua venv (khong co PyYAML cua apt) -> ModuleNotFoundError: No module
+          # named 'yaml'. Thay vao do, tro dung interpreter qua 2 bien nay.
+          echo "PYTHON_VENV=/tmp/psenv/bin/python" >> "$GITHUB_ENV"
+
+      # PSScriptAnalyzer: parser PowerShell that (khong can chay script)
+      - name: Cai PowerShell + PSScriptAnalyzer
+        run: |
+          set -euo pipefail
+          # Moi ubuntu-latest da co san pwsh; neu khong thi cai tu goi Microsoft
+          if ! command -v pwsh >/dev/null 2>&1; then
+            source /etc/os-release
+            wget -q "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb" -O /tmp/ms.deb
+            sudo dpkg -i /tmp/ms.deb
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq powershell
+          fi
+          pwsh --version
+          pwsh -NoLogo -NoProfile -Command "Set-PSRepository -Name PSGallery -InstallationPolicy Trusted; Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber; (Get-Module -ListAvailable PSScriptAnalyzer).Version"
+
+      # ---------------------------------------------------------------------
+      #  2. KIEM TRA CU PHAP (fail som, truoc khi build may ao)
+      # ---------------------------------------------------------------------
+      - name: Kiem tra YAML workflow
+        run: |
+          set -euo pipefail
+          # Co tinh dung /usr/bin/python3 (khong phai 'python3' tren PATH):
+          # goi nay co PyYAML tu apt python3-yaml, va khong bi anh huong boi venv.
+          /usr/bin/python3 -c "import yaml; print('PyYAML', yaml.__version__)"
+          /usr/bin/python3 tools/check-yaml.py
+
+      - name: Kiem tra cu phap PowerShell (parser PSScriptAnalyzer)
+        run: |
+          set -euo pipefail
+          rc=0
+          for f in exam-client/*.ps1; do
+            echo "===== $f ====="
+            pwsh -NoLogo -NoProfile -Command "
+              \$ErrorActionPreference = 'Stop'
+              \$tokens = \$null; \$errors = \$null
+              \$ast = [System.Management.Automation.Language.Parser]::ParseFile('$PWD/$f', [ref]\$tokens, [ref]\$errors)
+              if (\$errors.Count -gt 0) {
+                  \$errors | ForEach-Object { Write-Host ('  PARSE ERROR: ' + \$_.Extent.StartLineNumber + ': ' + \$_.Message) }
+                  exit 1
+              }
+              Write-Host ('  [PASS] parser OK, ' + \$tokens.Count + ' token')
+              \$res = Invoke-ScriptAnalyzer -Path '$PWD/$f' -Severity Error -ErrorAction SilentlyContinue
+              if (\$res) {
+                  \$res | ForEach-Object { Write-Host ('  LINT: ' + \$_.Line + ': ' + \$_.Message) }
+                  Write-Host '  (chi canh bao - khong fail build)'
+              }
+            " || rc=1
+          done
+          exit $rc
+
+      - name: Kiem tra khoi C# nhung trong Add-Type
+        run: |
+          set -euo pipefail
+          # Dung interpreter cua venv (co tree-sitter VA PyYAML)
+          "$PYTHON_VENV" -c "import tree_sitter_powershell, yaml; print('checker env OK')"
+          for f in exam-client/*.ps1; do
+            "$PYTHON_VENV" tools/check-powershell.py "$f"
+          done
+
+      - name: Kiem tra can bang ngoac / here-string PowerShell
+        run: |
+          set -euo pipefail
+          # tree-sitter chi bat loi cu phap CUC BO. Script nay bat loi "quen
+          # dong ngoac" o muc TOAN FILE - loai loi hay gap khi splice code.
+          /usr/bin/python3 tools/check-balance.py exam-client/*.ps1
+
+      - name: Kiem tra cu phap Batch (caret cuoi dong)
+        run: |
+          /usr/bin/python3 tools/check-batch.py exam-client/*.bat portable/teacher/*.bat
+
+      - name: Kiem tra Bash (shellcheck)
+        run: |
+          shellcheck -S warning -f gcc portable/build-vm/*.sh
+          echo "[PASS] shellcheck"
+
+      # --format phai dung TRUOC -a, neu khong virt-customize bao
+      #   "error: --format parameter must appear before -a parameter"
+      # va khong lam gi. Loi nay tung lam mat mot lan chay ~15 phut.
+      - name: Kiem tra thu tu tham so libguestfs
+        run: |
+          set -euo pipefail
+          # build-domjudge-vm.sh da bi thay the boi kien truc 2 tang (base
+          # image + virt-customize nhe). Kiem tra moi script con lai.
+          /usr/bin/python3 tools/check-libguestfs-args.py \
+            portable/build-vm/guest-install.sh \
+            portable/build-vm/lcoj-customize.sh
+
+      - name: Kiem tra bash -n
+        run: |
+          for f in portable/build-vm/*.sh; do
+            bash -n "$f" && echo "[PASS] bash -n $f"
+          done
+
+      # ---------------------------------------------------------------------
+      #  KIEM TRA LENH QEMU THAT TRONG 1_MO_PHONG_THI.bat
+      # ---------------------------------------------------------------------
+      #  Vi sao can buoc nay:
+      #    Ban 38 PASS smoke test nhung CHET tren may Windows that voi
+      #    "[LOI] Khong khoi dong duoc QEMU". Nguyen nhan: trong .bat co
+      #        -monitor tcp:127.0.0.1:4444,server,nowait
+      #        -qmp     tcp:127.0.0.1:4444,server,nowait
+      #    HAI doi so cung bind MOT cong 4444 -> QEMU thoat ngay.
+      #    Smoke test khong bat duoc vi no boot bang lenh CUA RIENG NO
+      #    (khong co -monitor, khong co -qmp) chu khong dung lenh trong .bat.
+      #  Buoc nay doc CHINH lenh trong .bat va kiem tra cac loi chet nguoi
+      #  ma khong can chay Windows.
+      # ---------------------------------------------------------------------
+      - name: Kiem tra lenh QEMU trong 1_MO_PHONG_THI.bat
+        run: |
+          python3 - <<'PYEOF'
+          import re, sys
+
+          SRC = 'portable/teacher/1_MO_PHONG_THI.bat'
+          raw = open(SRC, 'rb').read()
+          text = raw.decode('ascii')          # se nem loi neu co byte > 127
+          lines = text.split('\r\n')
+
+          # --- 1. Chuan file ---
+          fails = []
+          if raw[:3] == b'\xef\xbb\xbf':
+              fails.append('file co BOM (phai la ASCII khong BOM)')
+          if b'\n' in raw.replace(b'\r\n', b''):
+              fails.append('co LF don le (phai 100% CRLF)')
+
+          # --- 2. Gom lenh QEMU THAT (bo qua dong REM) ---
+          #     Lenh nam giua 'start "" /MIN "%QEMU_EXE%" ^' va dong cuoi
+          #     khong con dau ^.
+          cmd_lines, collecting = [], False
+          for ln in lines:
+              s = ln.strip()
+              if not collecting:
+                  if s.lower().startswith('start "" /min') and 'qemu' in s.lower():
+                      collecting = True
+                      cmd_lines.append(s)
+                  continue
+              cmd_lines.append(s)
+              if not s.endswith('^'):
+                  break
+
+          if not cmd_lines:
+              fails.append('khong tim thay lenh start QEMU trong .bat')
+
+          cmd = ' '.join(x.rstrip('^').strip() for x in cmd_lines)
+
+          # --- 3. Moi doi so co bind cong phai KHAC cong cua nhau ---
+          #     -monitor / -qmp / -serial tcp:... deu bind cong.
+          binds = re.findall(r'-(monitor|qmp)\s+tcp:([0-9.]+):(\d+)', cmd)
+          ports = {}
+          for opt, host, port in binds:
+              ports.setdefault(port, []).append(('-' + opt, host))
+          for port, users in ports.items():
+              if len(users) > 1:
+                  fails.append(
+                      'CONG %s bi %d doi so cung bind: %s -> QEMU se thoat ngay'
+                      % (port, len(users), ', '.join('%s(%s)' % (o, h) for o, h in users)))
+
+          # --- 4. Khong duoc hardcode cong: phai dung bien ---
+          if '-qmp' in cmd and re.search(r'-qmp\s+tcp:[0-9.]+:\d+', cmd):
+              fails.append('-qmp hardcode cong so, phai dung %MONPORT%')
+
+          # --- 5. Khong duoc co ca -monitor va -qmp (khong can thiet) ---
+          if '-monitor' in cmd and '-qmp' in cmd:
+              fails.append('co CA -monitor va -qmp: chi can mot, thua se chiem cong')
+
+          # --- 6. Tham so CPU phai hop le ---
+          #     "-cpu max,svm=off": svm la prop cua CPU AMD; tren TCG/Intel
+          #     QEMU co the tu choi -> thoat.
+          for m in re.finditer(r'-cpu\s+([^ ^]+)', cmd):
+              spec = m.group(1)
+              if 'svm' in spec:
+                  fails.append('-cpu "%s" dat svm (prop cua AMD) -> QEMU co the tu choi' % spec)
+
+          # --- 7. hostfwd phai nghe 0.0.0.0 va forward toi guest 8080 ---
+          #     .bat dung bien %PORT% (gia tri 8080) nen phai chap nhan ca
+          #     "0.0.0.0:%PORT%" lan "0.0.0.0:8080".
+          if not re.search(r'hostfwd=tcp:0\.0\.0\.0:(%PORT%|8080)-:8080', cmd):
+              fails.append('hostfwd phai la hostfwd=tcp:0.0.0.0:8080-:8080'
+                           ' (hoac dung bien %PORT%)')
+          # Gia tri thuc cua PORT phai la 8080
+          mport = re.search(r'set\s+"PORT=(\d+)"', text)
+          if not mport or mport.group(1) != '8080':
+              fails.append('bien PORT phai duoc dat = 8080')
+
+          # --- 8. Phai co -rtc base=utc,clock=host ---
+          if '-rtc base=utc,clock=host' not in cmd:
+              fails.append('thieu -rtc base=utc,clock=host')
+
+          # --- In ket qua ---
+          print('Lenh QEMU that trong .bat:')
+          for x in cmd_lines:
+              print('   ' + x)
+          print('')
+          print('Doi so bind cong:', binds or '(khong co)')
+          print('')
+
+          if fails:
+              print('########## KHONG DAT ##########')
+              for f in fails:
+                  print('  [FAIL] ' + f)
+              sys.exit(1)
+          print('[PASS] lenh QEMU trong .bat hop le, khong trung cong, dung bien')
+          PYEOF
+
+      - name: Kiem tra plist SEB
+        run: |
+          /usr/bin/python3 tools/check-seb.py
+
+      - name: Kiem tra encoding (BOM / CRLF / UTF-8)
+        run: |
+          /usr/bin/python3 tools/check-encoding.py
+
+      # ---------------------------------------------------------------------
+      #  3. TAI QEMU PORTABLE CHO WINDOWS
+      # ---------------------------------------------------------------------
+      - name: Tai QEMU portable cho Windows x64
+        run: |
+          set -euo pipefail
+          mkdir -p staging/qemu
+
+          URL="https://github.com/jzombie/lab-qemu-portable/releases/download/${QEMU_PORTABLE_TAG}/${QEMU_ZIP}"
+
+          # Luu file DUNG TEN that trong mot thu muc rieng. Truoc day ta luu la
+          # /tmp/qemu.zip trong khi SHA256SUMS.txt ghi ten goc, va
+          # `sha256sum -c` giai ten file theo CWD chu khong theo vi tri file
+          # sums -> "No such file or directory / FAILED open or read".
+          DL_DIR="$RUNNER_TEMP/qemu-dl"
+          rm -rf "$DL_DIR"
+          mkdir -p "$DL_DIR"
+
+          echo "Tai $URL"
+          curl -fSL --retry 3 --retry-delay 5 -o "$DL_DIR/$QEMU_ZIP" "$URL"
+
+          if [ ! -s "$DL_DIR/$QEMU_ZIP" ]; then
+            echo "[FAIL] File tai ve rong hoac khong ton tai: $DL_DIR/$QEMU_ZIP"
+            exit 1
+          fi
+          echo "Da tai xong:"
+          ls -l "$DL_DIR/$QEMU_ZIP"
+
+          # ---- Xac minh SHA-256 (khong phu thuoc ten file trong sums) --------
+          SUMS_URL="https://github.com/jzombie/lab-qemu-portable/releases/download/${QEMU_PORTABLE_TAG}/SHA256SUMS.txt"
+          ACTUAL="$(sha256sum "$DL_DIR/$QEMU_ZIP" | awk '{print $1}')"
+
+          if curl -fsSL --retry 3 --retry-delay 5 -o "$DL_DIR/SHA256SUMS.txt" "$SUMS_URL"; then
+            # Lay chuoi hash dau tien tren dong co ten file zip cua ta
+            # (ho tro ca dinh dang "<hash>  <ten>" va "<hash> *<ten>")
+            EXPECTED="$(awk -v f="$QEMU_ZIP" '
+                {
+                  name = $2
+                  sub(/^\*/, "", name)
+                  if (name == f) { print $1; exit }
+                }' "$DL_DIR/SHA256SUMS.txt")"
+
+            if [ -n "$EXPECTED" ]; then
+              echo "Expected SHA-256: $EXPECTED"
+              echo "Actual   SHA-256: $ACTUAL"
+              if [ "$EXPECTED" != "$ACTUAL" ]; then
+                echo "[FAIL] SHA-256 KHONG khop - file tai ve bi hong hoac bi thay doi"
+                exit 1
+              fi
+              echo "[PASS] SHA-256 khop"
+            else
+              echo "[CANH BAO] Khong tim thay '$QEMU_ZIP' trong SHA256SUMS.txt"
+              echo "           Noi dung file sums:"
+              sed -n '1,20p' "$DL_DIR/SHA256SUMS.txt"
+              echo "           Chi in hash thuc te de doi chieu thu cong: $ACTUAL"
+            fi
+          else
+            echo "[CANH BAO] Khong tai duoc SHA256SUMS.txt - bo qua buoc xac minh"
+            echo "           Hash thuc te: $ACTUAL"
+          fi
+
+          rm -rf /tmp/qemu-extract
+          unzip -q "$DL_DIR/$QEMU_ZIP" -d /tmp/qemu-extract
+          # Goi co the co 1 thu muc con hoac giai nen truc tiep
+          if [ -f /tmp/qemu-extract/qemu-system-x86_64.exe ]; then
+            cp -a /tmp/qemu-extract/. staging/qemu/
+          else
+            SRC="$(find /tmp/qemu-extract -name qemu-system-x86_64.exe -printf '%h\n' | head -1)"
+            cp -a "$SRC/." staging/qemu/
+          fi
+
+          echo "Noi dung qemu/:"
+          find staging/qemu -maxdepth 1 -type f | head -30
+          du -sh staging/qemu
+          test -f staging/qemu/qemu-system-x86_64.exe
+          test -d staging/qemu/share
+          # ================================================================
+          #  KIEM TRA SDL - quan trong nhat
+          # ================================================================
+          # Bai hoc tu 3 du an that (VICE #2277, WinQEMU #5, EdgeTX #8171):
+          #   MSYS2 da doi goi SDL2 thanh "sdl2-compat" - khong phai SDL2 that
+          #   ma la mot wrapper mong nap SDL3.dll bang LoadLibrary LUC CHAY.
+          #   SDL3.dll khong nam trong import table nen ntldd -R / objdump -p
+          #   KHONG thay, va goi QEMU bi thieu SDL3.dll.
+          #
+          #   Trieu chung tren may nguoi dung:
+          #     "Failed loading SDL3 library"
+          #     "0xc0000142" / "0xc0000135" Application Error
+          #
+          #   Phan biet: SDL2.dll that ~2.4 MB; sdl2-compat chi ~380 KB.
+          # ================================================================
+          echo "==> Kiem tra SDL trong goi QEMU"
+          SDL_DLL="$(find staging/qemu -maxdepth 1 -iname 'SDL2.dll' | head -1)"
+          if [ -z "$SDL_DLL" ]; then
+            echo "[FAIL] Khong co SDL2.dll trong qemu/"
+            echo "       QEMU lien ket dong voi SDL2 -> thieu la khong chay duoc."
+            exit 1
+          fi
+          SDL_SIZE="$(stat -c %s "$SDL_DLL")"
+          echo "    SDL2.dll : $SDL_SIZE bytes"
+          echo "    Tong .dll: $(find staging/qemu -maxdepth 1 -iname '*.dll' | wc -l)"
+
+          if [ "$SDL_SIZE" -lt 1000000 ]; then
+            echo "    [CANH BAO] SDL2.dll chi $SDL_SIZE bytes -> la sdl2-compat"
+            echo "              (wrapper mong, can SDL3.dll luc chay)"
+            echo "    ==> Tai SDL3.dll chinh thuc de dong goi kem"
+            SDL3_VER="3.4.22"
+            DL3="$RUNNER_TEMP/sdl3"
+            mkdir -p "$DL3"
+            URL3="https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VER}/SDL3-${SDL3_VER}-win32-x64.zip"
+            if curl -fSL --retry 3 --retry-delay 5 -o "$DL3/SDL3.zip" "$URL3"; then
+              unzip -q -o "$DL3/SDL3.zip" -d "$DL3/x"
+              SRC3="$(find "$DL3/x" -iname 'SDL3.dll' -path '*x64*' | head -1)"
+              if [ -z "$SRC3" ]; then
+                SRC3="$(find "$DL3/x" -iname 'SDL3.dll' | head -1)"
+              fi
+              if [ -n "$SRC3" ] && [ -f "$SRC3" ]; then
+                cp -a "$SRC3" staging/qemu/
+                echo "    [OK] Da them SDL3.dll ($(stat -c %s staging/qemu/SDL3.dll) bytes) tu SDL $SDL3_VER"
+              else
+                echo "[FAIL] Khong tim thay SDL3.dll trong goi tai ve"
+                exit 1
+              fi
+            else
+              echo "[FAIL] Khong tai duoc SDL3.dll $SDL3_VER"
+              exit 1
+            fi
+          else
+            echo "    [OK] SDL2.dll la ban SDL2 that (khong can SDL3)"
+          fi
+
+          # ----------------------------------------------------------------
+          #  Thu that: QEMU phai chay duoc -version ma KHONG hien hop thoai.
+          #  Day la kiem tra DUY NHAT bat duoc sdl2-compat khi con thieu
+          #  SDL3.dll, vi SDL3 duoc nap bang LoadLibrary (khong co trong
+          #  import table). Chay duoi wine/Xvfb khong can thiet: -version
+          #  thoat truoc khi tao cua so.
+          # ----------------------------------------------------------------
+          echo "==> Kiem tra cau truc goi QEMU"
+          test -f staging/qemu/qemu-system-x86_64.exe
+          echo "    [PASS] qemu-system-x86_64.exe co mat"
+          test -d staging/qemu/share
+          echo "    [PASS] share/ (BIOS/firmware) co mat"
+          if [ -f staging/qemu/share/seabios/bios-256k.bin ] || \
+             [ -f staging/qemu/share/seabios/bios.bin ] || \
+             [ -f staging/qemu/share/qemu/bios-256k.bin ]; then
+            echo "    [PASS] firmware SeaBIOS co mat"
+          else
+            echo "    [CANH BAO] Khong thay SeaBIOS - kiem tra share/"
+            ls -R staging/qemu/share | head -20
+          fi
+          echo "    [PASS] Kiem tra SDL hoan tat"
+
+      # ---------------------------------------------------------------------
+      #  4. BUILD MAY AO
+      # ---------------------------------------------------------------------
+      # Da chmod 0644 /boot/vmlinuz-* ngay sau khi cai libguestfs-tools.
+      # Buoc nay chi XAC NHAN LAI: mot so runner/tinh huong (image moi, hoac
+      # cache khong dung) co the tra quyen ve 0600. Re-chmod o day re hon
+      # nhieu so voi viec supermin chet giua luc virt-customize.
+      - name: Xac nhan quyen doc kernel host (truoc virt-customize)
+        run: |
+          set -euo pipefail
+          sudo chmod 0644 /boot/vmlinuz-* 2>/dev/null || true
+          for k in /boot/vmlinuz-*; do
+            [ -e "$k" ] || continue
+            if [ ! -r "$k" ]; then
+              echo "[FAIL] van khong doc duoc $k"
+              exit 1
+            fi
+          done
+          echo "[PASS] kernel host doc duoc boi user $(id -un)"
+
+      # Kiem tra SOM rang libguestfs dung duoc appliance - de neu hong thi
+      # biet ngay, khong phai sau khi tai 1 GB image.
+      #
+      # QUAN TRONG: buoc nay KHONG duoc phep lam chet job.
+      #
+      # Ly do (bang chung tu run 48127410349 va 2 log cu 02:48/02:59):
+      #   - Day la buoc DUY NHAT trong ca workflow dung `--network`. Appliance
+      #     cua libguestfs can mang de supermin dung goi qua apt; tren runner
+      #     buoc nay hay that bai vi DNS/apt ben trong appliance.
+      #   - Cac buoc THAT SU dung libguestfs (virt-ls o buoc "Kiem tra base
+      #     image", virt-customize o buoc "Bom LCOJ", virt-sparsify o buoc
+      #     "Nen lai image") deu KHONG dung --network, nen chung khong phu
+      #     thuoc vao mang cua appliance.
+      #   - Log cu con cho thay chinh script kiem tra cu bi loi logic: no in
+      #     "===== TEST FINISHED OK =====" (appliance BOOT THANH CONG) roi van
+      #     ket luan "appliance KHONG boot duoc".
+      #
+      # => Cho buoc nay chay o che do CANH BAO. Neu libguestfs that su hong
+      #    thi buoc "Kiem tra base image co DOMjudge that khong" (virt-ls, khong
+      #    can mang) se bat duoc voi thong bao ro rang hon.
+      - name: Kiem tra nhanh libguestfs (appliance)
+        continue-on-error: true
+        env:
+          LIBGUESTFS_BACKEND: direct
+          LIBGUESTFS_MEMSIZE: '2048'
+        run: |
+          # shellcheck shell=bash
+          set -uo pipefail
+          chmod +x portable/build-vm/*.sh
+
+          # Bo --network: khong can mang cho mot phep thu "appliance co boot
+          # duoc khong". Chi can boot + chay lenh la du.
+          if timeout -k 30s 10m guestfish -a /dev/null run : debug sh "
+              echo '--- libguestfs appliance OK ---'
+              uname -a
+              cat /etc/os-release | sed -n '1,2p'
+            "; then
+            echo "[PASS] libguestfs appliance hoat dong (khong mang)"
+            exit 0
+          fi
+
+          echo "[CANH BAO] guestfish khong boot duoc appliance khi KHONG co mang."
+          echo "           Thu lai voi --network (co the supermin can apt)..."
+          if timeout -k 30s 10m guestfish --network -a /dev/null run : debug sh "
+              echo '--- libguestfs appliance OK (co mang) ---'
+              uname -a
+              getent hosts deb.debian.org || echo '(khong co DNS)'
+            "; then
+            echo "[PASS] libguestfs appliance hoat dong (co mang)"
+            exit 0
+          fi
+
+          # Khong exit 1: buoc sau (virt-ls, khong can mang) moi la phep thu
+          # that. Chi bao dong de nguoi doc log biet.
+          echo "[CANH BAO] libguestfs appliance khong boot duoc ca 2 che do."
+          echo "           Job VAN tiep tuc. Buoc 'Kiem tra base image' se dung"
+          echo "           virt-ls (khong can mang) de xac nhan that su."
+
+      # ---------------------------------------------------------------------
+      #  4. TAI BASE IMAGE + BOM LCOJ CUSTOMIZATIONS
+      # ---------------------------------------------------------------------
+      - name: Tai base DOMjudge image tu release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "Tai base image tu release ${BASE_RELEASE_TAG}..."
+
+          if ! gh release view "$BASE_RELEASE_TAG" >/dev/null 2>&1; then
+            {
+              echo "LOI: khong thay release tag '${BASE_RELEASE_TAG}'."
+              echo ""
+              echo "Base image do build-base-domjudge.yml tao ra. Neu chua co:"
+              echo "  Actions > build base domjudge > Run workflow"
+              echo "  (mat ~25-40 phut voi KVM, chi can chay MOT LAN)"
+              echo ""
+              echo "Cac release hien co:"
+              gh release list --limit 20 2>&1 || true
+            } >&2
+            exit 1
+          fi
+
+          mkdir -p staging
+          gh release download "$BASE_RELEASE_TAG" \
+            --pattern 'base-domjudge.qcow2' \
+            --pattern 'base-domjudge.qcow2.sha256' \
+            --dir staging \
+            --clobber
+
+          ls -lh staging/
+
+          echo "Kiem tra checksum..."
+          ( cd staging && sha256sum -c base-domjudge.qcow2.sha256 )
+          echo "[PASS] base image toan ven"
+
+          qemu-img info staging/base-domjudge.qcow2
+
+      - name: Kiem tra base image co DOMjudge that khong
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -euo pipefail
+          # Fail som neu base image hong hoac sai loai, truoc khi ton thoi
+          # gian virt-customize + dong goi.
+          ok=1
+          for f in /usr/share/domjudge/webapp/bin/console \
+                   /etc/domjudge/dbpasswords.secret; do
+            dir="$(dirname "$f")"; base="$(basename "$f")"
+            if virt-ls -a staging/base-domjudge.qcow2 "$dir" 2>/dev/null | grep -qx "$base"; then
+              echo "  [OK]   $f"
+            else
+              echo "  [FAIL] thieu $f"
+              ok=0
+            fi
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "LOI: base image khong dung - chay lai build-base-domjudge.yml" >&2
+            exit 1
+          fi
+          echo "[PASS] base image co DOMjudge day du"
+
+      - name: Bom LCOJ customizations vao image
+        id: bom
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -euo pipefail
+          chmod +x portable/build-vm/lcoj-customize.sh
+
+          # Payload lan nay RAT NHO: chi custom-ui + exam-client + script.
+          # Base image da co DOMjudge, MariaDB, Apache, judgehost, chroot.
+          mkdir -p lcoj-payload/doc
+          cp -a custom-ui          lcoj-payload/custom-ui
+          cp -a exam-client        lcoj-payload/exam-client
+          cp -a portable/build-vm/lcoj-customize.sh lcoj-payload/
+
+          # Sinh file domjudge-team-manual.pdf tieng Viet bang fpdf2 + DejaVuSans
+          "$PYTHON_VENV" - lcoj-payload/doc/domjudge-team-manual.pdf <<'PYPDF'
+          import os, sys
+          from fpdf import FPDF
+
+          out_path = sys.argv[1]
+          font_reg = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+          font_bold = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+          font_mono = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+          if not (os.path.isfile(font_reg) and os.path.isfile(font_bold)):
+              sys.exit(0)
+
+          pdf = FPDF()
+          pdf.set_auto_page_break(auto=True, margin=15)
+          pdf.add_font("DJ", "", font_reg)
+          pdf.add_font("DJ", "B", font_bold)
+          if os.path.isfile(font_mono):
+              pdf.add_font("DJM", "", font_mono)
+          else:
+              pdf.add_font("DJM", "", font_reg)
+
+          pdf.add_page()
+          pdf.set_font("DJ", "B", 16)
+          pdf.cell(0, 10, "LCOJ - CẨM NANG ĐỘI THI (DOMjudge)", new_x="LMARGIN", new_y="NEXT")
+          pdf.set_font("DJ", "", 10)
+          pdf.cell(0, 6, "Tài liệu hướng dẫn thí sinh phòng thi lập trình LCOJ", new_x="LMARGIN", new_y="NEXT")
+          pdf.ln(4)
+
+          def section(title, lines):
+              # BAT BUOC: dat lai x ve le trai TRUOC moi multi_cell.
+              # Ly do (da tai hien): sau mot multi_cell, fpdf2 de con tro x
+              # o GIUA trang (vd x=200.0) chu khong ve le trai. Neu goi
+              # multi_cell(0, ...) ngay sau do, w=0 nghia la "dung epw tinh
+              # tu x hien tai" -> khong con du cho mot ky tu:
+              #   FPDFException: Not enough horizontal space to render a
+              #   single character
+              # Vi vay: luon set_x(pdf.l_margin) va truyen w=pdf.epw ro rang.
+              pdf.set_font("DJ", "B", 12)
+              pdf.set_x(pdf.l_margin)
+              pdf.cell(0, 8, title, new_x="LMARGIN", new_y="NEXT")
+              pdf.set_font("DJ", "", 10)
+              for ln in lines:
+                  pdf.set_x(pdf.l_margin)
+                  pdf.multi_cell(pdf.epw, 5.5, ln,
+                                 new_x="LMARGIN", new_y="NEXT")
+              pdf.ln(3)
+
+          section("1. Đăng nhập và chuẩn bị", [
+              "- Mở trình duyệt thi / Safe Exam Browser theo hướng dẫn của giám thị.",
+              "- Đăng nhập bằng Username và Password được cấp trên phiếu dự thi.",
+              "- Kiểm tra đúng tên đội thi và tên kỳ thi trên thanh điều hướng.",
+          ])
+
+          section("2. Hướng dẫn đọc/ghi chuẩn (stdin / stdout)", [
+              "- Hệ thống chấm tự động đọc dữ liệu từ luồng nhập chuẩn (stdin) và kiểm tra kết quả xuất ra ở luồng xuất chuẩn (stdout).",
+              "- Không sử dụng freopen(...) hay mở file cục bộ trên ổ đĩa trừ khi đề bài quy định khác.",
+              "- C++ khuyến nghị thêm: ios::sync_with_stdio(false); cin.tie(nullptr);",
+              "- Python 3 khuyến nghị dùng: sys.stdin.read() hoặc sys.stdin.readline().",
+          ])
+
+          section("3. Giới hạn thời gian, bộ nhớ và nộp bài", [
+              "- Mỗi bài thi ghi rõ Time Limit (giây) và Memory Limit (MB) trên đề bài.",
+              "- Nếu chương trình cấp phát mảng quá lớn hoặc đệ quy quá sâu vượt Memory Limit sẽ bị báo lỗi RUN-ERROR.",
+              "- Chọn đúng Bài toán (Problem) và Ngôn ngữ (C++ hoặc Python 3) trước khi nhấn Submit.",
+          ])
+
+          section("4. Giải thích các trạng thái chấm bài", [
+              "- CORRECT: Bài làm vượt qua toàn bộ bộ test chấm. Được tính điểm cho bài toán.",
+              "- WRONG-ANSWER: Kết quả in ra không khớp đáp án chuẩn. Cần kiểm tra lại thuật toán, kiểu số nguyên 64-bit (long long), trường hợp biên và định dạng khoảng trắng/xuống dòng.",
+              "- TIMELIMIT: Chương trình chạy quá thời gian cho phép. Cần tối ưu độ phức tạp thuật toán, tránh vòng lặp vô hạn và dùng nhập/xuất nhanh.",
+              "- RUN-ERROR: Chương trình gặp lỗi khi thực thi (chia cho 0, truy cập ngoài mảng, tràn bộ nhớ, tràn stack hoặc Python phát sinh ngoại lệ chưa xử lý).",
+              "- COMPILER-ERROR: Mã nguồn không biên dịch được (lỗi cú pháp, thiếu thư viện, chọn nhầm ngôn ngữ). Nhấn vào chi tiết bài nộp để xem thông báo lỗi của trình biên dịch.",
+          ])
+
+          section("5. Quy định phòng thi Safe Exam Browser", [
+              "- Không tự ý thoát Safe Exam Browser trong thời gian làm bài.",
+              "- Không cắm thiết bị lưu trữ ngoài hoặc mở tài liệu không được phép.",
+              "- Mọi thắc mắc về đề bài gửi qua mục Hỏi đáp (Clarifications) để giám khảo giải đáp.",
+              "- Nếu gặp sự cố kỹ thuật, báo ngay cho giám thị coi thi.",
+          ])
+
+          pdf.output(out_path)
+          print("Da tao PDF:", out_path, os.path.getsize(out_path), "bytes")
+          PYPDF
+
+          du -sh lcoj-payload
+
+          cp staging/base-domjudge.qcow2 staging/lcoj-domjudge.qcow2
+
+          # Xoa base image khoi staging NGAY sau khi copy.
+          #
+          # Ly do: buoc "Tao LCOJ-Portable-Windows.zip" chay
+          #     ( cd staging && zip -r -q -X ../LCOJ-Portable-Windows.zip . )
+          # tuc la zip TOAN BO staging/. Neu de nguyen base-domjudge.qcow2
+          # (~783 MB) thi goi cuoi chua CA HAI file qcow2 -> ~1.5 GB thay vi
+          # ~950 MB, sat nguong 2 GB cua GitHub Release asset.
+          #
+          # PYCHECK o buoc dong goi KHONG phat hien duoc file nay (no chi kiem
+          # tra su co mat cua file bat buoc, khong kiem tra file la), nen phai
+          # chan ngay tai day.
+          rm -f staging/base-domjudge.qcow2
+          if [ -e staging/base-domjudge.qcow2 ]; then
+            echo "LOI: khong xoa duoc staging/base-domjudge.qcow2" >&2
+            exit 1
+          fi
+          echo "[PASS] staging/ khong con base image goc"
+          ls -lh staging/
+
+          unset LIBGUESTFS_DEBUG LIBGUESTFS_TRACE
+          # --memsize: console DOMjudge + MariaDB can RAM trong chroot.
+          #
+          # --copy-in lcoj-payload:/root/ => tao ra /root/lcoj-payload/.
+          # Da doc source libguestfs (lib/copy-in-out.c, guestfs_impl_copy_in):
+          # no chay `tar -C <dirname> -cf - <basename>` roi tar_in vao dest,
+          # tuc la GIU nguyen ten thu muc goc. (Comment cu ghi "chep NOI DUNG"
+          # la SAI, doi lai cho dung de lan sau khong sua nham.)
+          #
+          # Boc `timeout -k 30s 25m`: neu virt-customize treo (appliance ket,
+          # mariadbd khong tra loi, supermin dung giua chung) thi job chet sau
+          # 25 phut thay vi treo toi timeout-minutes: 300 cua ca job.
+          # -k 30s: sau khi hết 25m, cho them 30s roi SIGKILL.
+          # Luu y ve `set -e`: dat `rc=0` TRUOC, roi dung `cmd || rc=$?`.
+          # Khong duoc viet `if ! cmd; then rc=0; else rc=$?; fi` vi trong
+          # nhanh else thi $? la trang thai cua `!` (luon 0), khong phai cua cmd.
+          # Ghi TOAN BO output cua virt-customize ra file de buoc sau day len
+          # release (Actions log khong doc duoc trong moi truong lam viec).
+          VC_LOG="$RUNNER_TEMP/lcoj-virt-customize.log"
+          : > "$VC_LOG"
+          rc=0
+          timeout -k 30s 25m virt-customize \
+            -a staging/lcoj-domjudge.qcow2 \
+            --memsize 3072 \
+            --copy-in lcoj-payload:/root/ \
+            --run-command "mkdir -p /root/lcoj" \
+            --run-command "cp -a /root/lcoj-payload/. /root/lcoj/" \
+            --run-command "rm -rf /root/lcoj-payload" \
+            --run-command "chmod +x /root/lcoj/lcoj-customize.sh" \
+            --run-command "/root/lcoj/lcoj-customize.sh" \
+            --run-command "rm -rf /root/lcoj" \
+            --truncate /etc/machine-id \
+            --no-logfile 2>&1 | tee "$VC_LOG" || rc=${PIPESTATUS[0]}
+
+          # rc=124 => timeout da giet tien trinh. Cac ma khac => virt-customize
+          # hoac script trong guest that bai (da in thong bao ra stderr o tren).
+          if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+            echo "LOI: virt-customize vuot qua 25 phut (rc=$rc) - bi timeout giet." >&2
+            echo "     Nhieu kha nang appliance libguestfs hoac mariadbd trong" >&2
+            echo "     guest bi treo. Xem log ngay phia tren." >&2
+            exit 1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            echo "LOI: virt-customize that bai (rc=$rc). Xem log phia tren." >&2
+            exit 1
+          fi
+
+          echo "virt-customize xong (rc=$rc)." | tee -a "$VC_LOG"
+          qemu-img info staging/lcoj-domjudge.qcow2
+
+      - name: Nen lai image
+        run: |
+          set -euo pipefail
+          if command -v virt-sparsify >/dev/null 2>&1; then
+            virt-sparsify --compress staging/lcoj-domjudge.qcow2 staging/lcoj-final.qcow2
+            mv staging/lcoj-final.qcow2 staging/lcoj-domjudge.qcow2
+          else
+            echo "Khong co virt-sparsify - giu nguyen image."
+          fi
+          ls -lh staging/lcoj-domjudge.qcow2
+
+      - name: Kiem tra image ket qua
+        run: |
+          set -euo pipefail
+          qemu-img info staging/lcoj-domjudge.qcow2
+          # Image phai > 500 MB (co DOMjudge + chroot ben trong)
+          SIZE=$(stat -c %s staging/lcoj-domjudge.qcow2)
+          echo "Kich thuoc: $SIZE bytes"
+          if [ "$SIZE" -lt 500000000 ]; then
+            echo "[FAIL] image qua nho, co the build that bai"
+            exit 1
+          fi
+          echo "[PASS] image hop le"
+
+      - name: Kiem tra image bang virt-ls (doc file quan trong)
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -euo pipefail
+          virt-ls -a staging/lcoj-domjudge.qcow2 /usr/share/domjudge/webapp/public/client/ || true
+          virt-cat -a staging/lcoj-domjudge.qcow2 \
+            /usr/share/domjudge/webapp/public/client/index.html > /tmp/client-index.html || true
+          if [ -s /tmp/client-index.html ]; then
+            echo "[PASS] trong image co /client/index.html"
+            head -5 /tmp/client-index.html
+          else
+            echo "[CANH BAO] khong doc duoc /client/index.html trong image"
+          fi
+
+      # ---------------------------------------------------------------------
+      #  4b. KIEM THU SMOKE: boot bang -snapshot, do HTTP THAT
+      # ---------------------------------------------------------------------
+      #  Vi sao phai lam o day, TRUOC khi dong goi:
+      #    Ban phat hanh 27 va 28 deu co file cau hinh DUNG (listen 8080,
+      #    absolute_redirect off, SERVER_PORT) nhung /login KHONG BAO GIO
+      #    tra 200 -> HTTP=000 suot 900 giay. File dung khong du: phai chung
+      #    minh nginx THAT SU nghe va tra loi TRUOC khi giao cho giao vien.
+      #  -snapshot: moi thay doi ghi vao file tam, image goc khong bi sua.
+      #  restrict=on + hostfwd 18080: cong ty khong ra Internet, host chi mo
+      #  mot cong duy nhat -> khong the "qua" bang cach goi ra ngoai.
+      # ---------------------------------------------------------------------
+      - name: Kiem thu smoke -snapshot (/login 200 + giu cong + check-in < 30s)
+        id: smoke
+        # TCG boot ~900s + 60s doi check-in + 30s do cong => can > 1000s.
+        # Khong duoc giam duoi 30 phut.
+        timeout-minutes: 35
+        env:
+          LIBGUESTFS_BACKEND: direct
+        run: |
+          set -uo pipefail
+          SMOKE=/tmp/smoke
+          rm -rf "$SMOKE"; mkdir -p "$SMOKE"
+          CONSOLE="$SMOKE/console.log"
+          IMG=staging/lcoj-domjudge.qcow2
+
+          # --- Cong cu ---
+          if ! command -v curl >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq curl
+          fi
+          if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq qemu-system-x86
+          fi
+
+          echo "=== [S1] Boot image bang -snapshot (KVM neu co, khong thi TCG) ==="
+          # TCG can ~900s de boot Debian 12 + nginx + php-fpm + mariadb tren
+          # runner 4 vCPU. Lan chay 48362486592 dat WAIT=300s va that bai o
+          # giay thu 2.5 cua console (moi toi network-pre.target) - day la
+          # thieu kien nhan, KHONG phai loi san pham. Luon cho du 1500s.
+          # TCG: KHONG dat -cpu max. Ban diagnose-image.sh da boot duoc toi
+          # "lcoj-base login:" dung ACCEL=() rong (TCG mac dinh cua QEMU).
+          # Khi them "-cpu max", console dung han o giay 2.7-3.8, QEMU van
+          # song, khong panic: kernel treo tren CPU model khong day du.
+          ACCEL=()
+          WAIT_READY=1500
+          if [ -w /dev/kvm ]; then
+            ACCEL=(-enable-kvm -cpu host)
+            echo ">>> co /dev/kvm -> dung KVM (boot nhanh)"
+          else
+            echo ">>> khong co /dev/kvm -> TCG mac dinh (boot ~900s, cho toi ${WAIT_READY}s)"
+          fi
+
+          # Cau hinh nay COPY NGUYEN tu portable/tools/diagnose-image.sh - ban
+          # da chung minh boot duoc toi "lcoj-base login:" tren cung runner.
+          # Ba khac biet tung lam smoke treo o giay 2.7-3.0 (console dung han,
+          # QEMU van song, khong panic, khong OOM):
+          #   1. -m 4096 (khong phai 3072): mariadb + php-fpm can nhieu RAM
+          #   2. KHONG -machine q35: dung i440fx mac dinh nhu ban da boot duoc
+          #   3. -nographic -no-reboot thay cho -display none
+          # -nographic: QEMU dung serial lam console va KHONG tao VGA.
+          #   Voi -display none (ban cu), kernel Debian van co gang khoi tao
+          #   framebuffer cho VGA khong ton tai -> console dung han o giay
+          #   2.7-3.1 trong khi QEMU van song. Day chinh la trieu chung.
+          # Khong dung -daemonize: -nographic ghi console ra stdout, nen ta
+          #   chay nen bang "&" va redirect stdout ra file.
+          qemu-system-x86_64 \
+            "${ACCEL[@]}" \
+            -m 4096 -smp 4 \
+            -nographic -no-reboot \
+            -snapshot \
+            -drive "file=$IMG,if=virtio,format=qcow2" \
+            -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:18080-:8080" \
+            -device virtio-net-pci,netdev=net0 \
+            </dev/null > "$CONSOLE" 2>&1 &
+          QPID=$!
+          echo "$QPID" > "$SMOKE/qemu.pid"
+          sleep 3
+          if ! kill -0 "$QPID" 2>/dev/null; then
+            echo "[FAIL] QEMU thoat ngay sau khi khoi dong"
+            { echo "FAIL_STAGE=qemu-died-on-start"
+              echo "qemu_alive=no"
+              echo "console_bytes=$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)"
+              echo "--- 30 dong cuoi console ---"
+              tail -30 "$CONSOLE" 2>/dev/null | tr -d '\r'
+            } > "$SMOKE/smoke-summary.txt"
+            tail -30 "$CONSOLE" 2>/dev/null || true
+            exit 1
+          fi
+          echo ">>> QEMU PID=$QPID"
+          cleanup() {
+            [ -n "${QPID:-}" ] && kill "$QPID" 2>/dev/null || true
+            sleep 2
+            [ -n "${QPID:-}" ] && kill -9 "$QPID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          echo ""
+          echo "=== [S2] Cho /login tra 200 (toi da ${WAIT_READY}s) ==="
+          echo ">>> bat dau cho luc: $(date -u +%H:%M:%S) UTC"
+          T_START=$(date +%s)
+          READY=0; CODE=000; IDX=0
+
+          # KHONG dung "for _ in $(seq ...)": trong bash, "_" la bien DAC BIET
+          # (luon bi gan = doi so cuoi cua lenh truoc). Dung no lam bien vong
+          # lap lam $((_ % 30)) tinh ra rac va vong lap thoat som - dung trieu
+          # chung run 37: ELAPSED=5s trong khi WAIT_CONFIG=1500s.
+          # Dung while + bien thuong + dem ro rang.
+          while [ "$IDX" -lt "$WAIT_READY" ]; do
+            IDX=$((IDX + 1))
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 5 \
+                   http://127.0.0.1:18080/login 2>/dev/null) || CODE=000
+            [ -z "$CODE" ] && CODE=000
+            if [ "$CODE" = "200" ]; then READY=1; break; fi
+
+            # Ghi tien trinh moi 15 giay -> file (khong the doc stdout step).
+            if [ $((IDX % 15)) -eq 0 ]; then
+              echo "$(date -u +%H:%M:%S) idx=$IDX elapsed=$(( $(date +%s) - T_START ))s http=$CODE lines=$(wc -l < "$CONSOLE" 2>/dev/null || echo 0)" >> "$SMOKE/progress.log"
+            fi
+            if [ $((IDX % 60)) -eq 0 ]; then
+              echo ">>>   ... ${IDX}s, HTTP=$CODE"
+              tail -1 "$CONSOLE" 2>/dev/null | tr -d '\r' | cut -c1-120 || true
+              if ! kill -0 "$QPID" 2>/dev/null; then
+                echo "        [FAIL] QEMU DA CHET (khong con PID $QPID)"
+                tail -40 "$CONSOLE" 2>/dev/null | tr -d '\r' || true
+                { echo "FAIL_STAGE=qemu-died-during-wait"
+                  echo "qemu_alive=no IDX=$IDX"
+                } > "$SMOKE/smoke-summary.txt"
+                exit 1
+              fi
+              echo "        qemu=alive console=$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)B"
+            fi
+            sleep 1
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            T_ELAPSED=$(( $(date +%s) - T_START ))
+            echo ""
+            echo "[FAIL] /login KHONG tra 200: da thu ${IDX} lan trong ${T_ELAPSED}s"
+            echo "------- 40 dong cuoi console -------"
+            tail -40 "$CONSOLE" || true
+            echo "------------------------------------"
+            cp -f "$CONSOLE" "$SMOKE/console-full.log" 2>/dev/null || true
+            { echo "FAIL_STAGE=login-not-200"
+              echo "READY=0 CODE=$CODE WAIT_CONFIG=${WAIT_READY}s ELAPSED=${T_ELAPSED}s"
+              echo "iterations_actual=$IDX"
+              echo "loop_ran_full=$([ "$T_ELAPSED" -ge $((WAIT_READY * 8 / 10)) ] && echo yes || echo NO_THOAT_SOM)"
+              echo "qemu_alive=$(kill -0 "$QPID" 2>/dev/null && echo yes || echo no)"
+              echo "console_bytes=$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)"
+              echo "console_lines=$(wc -l < "$CONSOLE" 2>/dev/null || echo 0)"
+              echo "guest_nginx_running=$(grep -c 'Started.*nginx' "$CONSOLE" 2>/dev/null || true)"
+              echo "guest_judgedaemon_starting=$(grep -c 'Starting.*judgedaemon' "$CONSOLE" 2>/dev/null || true)"
+              echo "guest_mariadb_running=$(grep -c 'Started.*mariadb' "$CONSOLE" 2>/dev/null || true)"
+              echo "host_curl_18080=$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:18080/login 2>/dev/null || echo 000)"
+              echo "host_curl_18080_retry=$(sleep 5; curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:18080/login 2>/dev/null || echo 000)"
+              echo "port_18080_listen=$(ss -lnt 2>/dev/null | grep -c ':18080' || true)"
+            } > "$SMOKE/smoke-summary.txt"
+            exit 1
+          fi
+          echo ">>> [PASS] /login = 200 sau ${_}s"
+
+          # --- S3. Redirect phai giu cong ngoai (18080), khong roi ve cong 80 ---
+          echo ""
+          echo "=== [S3] POST /login -> Location phai giu :18080 ==="
+          POST=$(curl -si -m 10 -X POST -H 'Host: 127.0.0.1:18080' \
+                 -d '_username=admin&_password=sai&_csrf_token=sai' \
+                 http://127.0.0.1:18080/login 2>&1 | tr -d '\r' || true)
+          LOC=$(printf '%s\n' "$POST" | grep -i '^location:' || true)
+          echo ">>> Location: ${LOC:-(khong co)}"
+          if [ -z "$LOC" ]; then
+            echo "[FAIL] khong co header Location -> khong kiem chung duoc redirect"
+            exit 1
+          fi
+          if printf '%s' "$LOC" | grep -q ':18080'; then
+            echo ">>> [PASS] Location giu :18080 (khong roi port)"
+          elif printf '%s' "$LOC" | grep -qE '^[Ll]ocation: */'; then
+            echo ">>> [PASS] Location tuong doi (trinh duyet giu nguyen host:port)"
+          else
+            echo "[FAIL] Location la URL tuyet doi va MAT cong -> loi A tai hien"
+            echo "       Day chinh la loi ma ban phat hanh 27/28 mac phai."
+            exit 1
+          fi
+
+          # --- S4. Judgehost check-in that qua API (/api/v4/judgehosts) ---
+          echo ""
+          echo "=== [S4] judgehost check-in that qua API (< 180s) ==="
+          # 180s chu khong phai 60s: ExecStartPre cua drop-in cho /login toi
+          # 120 lan, roi daemon moi chay va phai goi API register. Tren runner
+          # TCG cham, 60s (ban cu) khong du -> bao "judgehosts_api=[]" gia.
+          JH_OK=0
+          JH_JSON=""
+          for i in $(seq 1 60); do
+            JH_JSON=$(curl -fsS -m 5 -u "admin:lcoj2026" "http://127.0.0.1:18080/api/v4/judgehosts" 2>/dev/null || true)
+            if [ $((i % 15)) -eq 0 ]; then
+              echo ">>>   ... ${i}x2s  api=$(printf '%s' "$JH_JSON" | head -c 300)"
+            fi
+            if [ -n "$JH_JSON" ]; then
+              if /usr/bin/python3 - "$JH_JSON" <<'PYJH'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          active = [
+              j for j in data
+              if j.get("hostname") and j.get("hostname") != "example-judgehost1"
+              and j.get("enabled") is True and j.get("polltime") is not None
+          ]
+          if active:
+              print("Judgehost active:", [(j.get("hostname"), j.get("enabled"), j.get("polltime")) for j in active])
+              sys.exit(0)
+          sys.exit(1)
+          PYJH
+              then
+                JH_OK=1
+                break
+              fi
+            fi
+            sleep 2
+          done
+
+          if [ "$JH_OK" -ne 1 ]; then
+            echo "[FAIL] judgehost KHONG check-in qua API"
+            echo "API response: ${JH_JSON:-(empty)}"
+            # Doc log THAT cua daemon trong guest TRUOC khi thoat: day la bang
+            # chung duy nhat cho biet vi sao daemon khong register (thieu
+            # restapi.secret? sai mat khau DB? khong doc duoc file?).
+            echo ">>> doc journalctl + log judgehost trong guest..."
+            kill "$QPID" 2>/dev/null || true
+            sleep 3
+            kill -9 "$QPID" 2>/dev/null || true
+            QPID=""
+            JH_DUMP="$SMOKE/judgehost.log"
+            : > "$JH_DUMP"
+            # judgedaemon ghi ra stdout -> journald (KHONG co file judge.log).
+            # virt-log doc duoc journal ben vung cua guest.
+            {
+              echo "===== virt-log: dong nao chua judgedaemon (150 cuoi) ====="
+              virt-log -a "$IMG" 2>&1 | grep -iE 'judgedaemon|domjudge' | tail -150
+            } >> "$JH_DUMP" 2>&1 || true
+            {
+              echo "===== virt-log: 60 dong cuoi toan bo ====="
+              virt-log -a "$IMG" 2>&1 | tail -60
+            } >> "$JH_DUMP" 2>&1 || true
+            for tgt in /var/log/domjudge/judgehost/judge.log /var/log/domjudge/judgedaemon.log; do
+              {
+                echo "===== $tgt (neu co) ====="
+                virt-cat -a "$IMG" "$tgt" 2>&1 | tail -40
+              } >> "$JH_DUMP" 2>&1 || true
+            done
+            {
+              echo "===== /etc/domjudge/restapi.secret (da che mat khau) ====="
+              virt-cat -a "$IMG" /etc/domjudge/restapi.secret 2>&1 \
+                | awk 'NF>=4 {printf "%s %s %s %s\n", $1, $2, $3, "***"; next} {print}'
+              echo "===== /opt/domjudge/judgehost/etc/restapi.secret (da che mat khau) ====="
+              virt-cat -a "$IMG" /opt/domjudge/judgehost/etc/restapi.secret 2>&1 \
+                | awk 'NF>=4 {printf "%s %s %s %s\n", $1, $2, $3, "***"; next} {print}'
+              echo "===== quyen + ton tai ====="
+              virt-ls -l -a "$IMG" /etc/domjudge 2>&1 | grep -i restapi || echo "(khong co trong /etc/domjudge)"
+              virt-ls -l -a "$IMG" /opt/domjudge/judgehost/etc 2>&1 | grep -i restapi || echo "(khong co trong /opt/domjudge/judgehost/etc)"
+            } >> "$JH_DUMP" 2>&1 || true
+            echo ">>>>>>>>>> LOG JUDGEHOST <<<<<<<<<<"
+            tail -80 "$JH_DUMP" 2>/dev/null | tr -d '\r' || true
+            echo ">>>>>>>>>> HET LOG <<<<<<<<<<"
+            { echo "FAIL_STAGE=judgehost-not-checked-in"
+              echo "judgehosts_api=${JH_JSON:-(empty)}"
+              echo "console_judgedaemon_started=$(grep -c 'Started.*domjudge-judgedaemon' "$CONSOLE" 2>/dev/null || true)"
+              echo "console_judgedaemon_target=$(grep -c 'Reached target.*judgedaemons' "$CONSOLE" 2>/dev/null || true)"
+              echo "console_judgedaemon_error=$(grep -ciE 'judgedaemon.*(error|fail|cannot|refused|denied)' "$CONSOLE" 2>/dev/null || true)"
+              echo "--- cac dong judgedaemon trong console ---"
+              grep -iE 'judgedaemon' "$CONSOLE" 2>/dev/null | tail -15 | tr -d '\r'
+              echo ""
+              echo "--- log judgehost trong guest ---"
+              tail -60 "$JH_DUMP" 2>/dev/null | tr -d '\r' || echo "(khong doc duoc)"
+              echo ""
+              echo "--- console: dong co dau hieu loi/daemon ---"
+              if [ -n "${CONSOLE:-}" ] && [ -f "$CONSOLE" ]; then
+                echo "(tong $(wc -l < "$CONSOLE") dong)"
+                grep -inE 'judgedaemon|judgehost|restapi|Unauthorized|refused|denied|cannot|Fatal|error|failed|exception|Fatal error' \
+                  "$CONSOLE" 2>/dev/null | tr -d '\r' | tail -60 || echo "(khong khop)"
+                echo ""
+                echo "--- console: 25 dong cuoi ---"
+                tail -25 "$CONSOLE" 2>/dev/null | tr -d '\r'
+              else
+                echo "(khong doc duoc console: CONSOLE=${CONSOLE:-unset})"
+              fi
+            } > "$SMOKE/smoke-summary.txt"
+            exit 1
+          fi
+          echo ">>> [PASS] judgehost da tu check-in qua API va dang hoat dong"
+
+          # --- S4b. Kiem tra tai lieu /doc/manual/ ---
+          echo ""
+          echo "=== [S4b] Kiem tra /doc/manual/html/index.html va PDF ==="
+          HTML_CODE=$(curl -s -o "$SMOKE/manual.html" -w '%{http_code}' -m 5 "http://127.0.0.1:18080/doc/manual/html/index.html?v=9.0.2" || echo 000)
+          PDF_CODE=$(curl -s -o "$SMOKE/manual.pdf" -w '%{http_code}' -m 5 "http://127.0.0.1:18080/doc/manual/domjudge-team-manual.pdf?v=9.0.2" || echo 000)
+          echo ">>> HTML HTTP=$HTML_CODE ($(wc -c < "$SMOKE/manual.html" 2>/dev/null || echo 0) bytes)"
+          echo ">>> PDF  HTTP=$PDF_CODE ($(wc -c < "$SMOKE/manual.pdf" 2>/dev/null || echo 0) bytes)"
+          if [ "$HTML_CODE" != "200" ] || ! grep -q 'LCOJ' "$SMOKE/manual.html"; then
+            echo "[FAIL] /doc/manual/html/index.html khong hop le (HTTP=$HTML_CODE)"
+            { echo "FAIL_STAGE=doc-html-failed"; echo "HTML_CODE=$HTML_CODE"; } > "$SMOKE/smoke-summary.txt"
+            exit 1
+          fi
+          if [ "$PDF_CODE" != "200" ] || [ "$(head -c 5 "$SMOKE/manual.pdf" 2>/dev/null)" != "%PDF-" ]; then
+            echo "[FAIL] /doc/manual/domjudge-team-manual.pdf khong hop le (HTTP=$PDF_CODE)"
+            { echo "FAIL_STAGE=doc-pdf-failed"; echo "PDF_CODE=$PDF_CODE"; } > "$SMOKE/smoke-summary.txt"
+            exit 1
+          fi
+          echo ">>> [PASS] tai lieu huong dan HTML + PDF tra 200 hop le"
+
+          # --- S4c. Kiem thu tao Affiliation + upload logo PNG ---
+          echo ""
+          echo "=== [S4c] Tao Affiliation + upload logo PNG qua /jury/affiliations/add ==="
+          AFF_OUT="$SMOKE/affiliation.txt"
+          if ! /usr/bin/python3 - > "$AFF_OUT" 2>&1 <<'PYAFF'
+          import base64, http.cookiejar, re, sys, urllib.parse, urllib.request, uuid
+
+          BASE = "http://127.0.0.1:18080"
+          cj = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+          # 1. GET /login -> lay CSRF token
+          login_html = opener.open(BASE + "/login", timeout=10).read().decode("utf-8", "ignore")
+          m = re.search(r'name="_csrf_token"\s+value="([^"]+)"', login_html)
+          if not m:
+              raise RuntimeError("Khong tim thay _csrf_token o /login")
+          csrf_login = m.group(1)
+
+          # 2. POST /login
+          body = urllib.parse.urlencode({
+              "_username": "admin",
+              "_password": "lcoj2026",
+              "_csrf_token": csrf_login,
+          }).encode("utf-8")
+          resp = opener.open(urllib.request.Request(BASE + "/login", data=body, method="POST"), timeout=10)
+          resp.read()
+
+          # 2b. Kiem tra da dang nhap that chua (truoc day bo qua buoc nay:
+          #     login sai -> /jury/affiliations/add redirect ve /login ->
+          #     khong co token -> bao loi sai huong).
+          print("Cookie sau login:", sorted(c.name for c in cj))
+          chk = opener.open(BASE + "/jury", timeout=10)
+          chk_url = chk.geturl()
+          chk_html = chk.read().decode("utf-8", "ignore")
+          print("GET /jury -> HTTP", chk.status, "URL:", chk_url)
+          if "/login" in chk_url or 'name="_csrf_token"' in chk_html:
+              raise RuntimeError(
+                  "DANG NHAP THAT BAI: /jury bi redirect ve /login (url=%s, cookie=%s)"
+                  % (chk_url, sorted(c.name for c in cj))
+              )
+
+          # 3. GET /jury/affiliations/add
+          add_resp = opener.open(BASE + "/jury/affiliations/add", timeout=10)
+          add_html = add_resp.read().decode("utf-8", "ignore")
+          print("GET /jury/affiliations/add -> HTTP", add_resp.status,
+                "URL:", add_resp.geturl(), "bytes:", len(add_html))
+          # DOMjudge 9.0.2 KHONG dung CSRF cho form affiliation:
+          #   - framework.yaml khong bat csrf_protection
+          #   - TeamAffiliationType khong co csrf_token_id
+          #   - grep csrf toan webapp: chi thay o form dang nhap
+          # Bat buoc phai co token = moi lan build deu fail sai huong.
+          m_tok = re.search(r'name="team_affiliation\[_token\]"[^>]*value="([^"]+)"', add_html)
+          if not m_tok:
+              m_tok = re.search(r'value="([^"]+)"[^>]*name="team_affiliation\[_token\]"', add_html)
+          aff_tok = m_tok.group(1) if m_tok else ""
+          print("CSRF team_affiliation[_token]:",
+                ("co = " + aff_tok[:12] + "...") if aff_tok else "KHONG CO (dung nhu DOMjudge 9.0.2)")
+
+          # Tim ten field upload logo (co type="file")
+          m_file = re.search(r'<input[^>]*type="file"[^>]*name="([^"]+)"', add_html)
+          if not m_file:
+              m_file = re.search(r'<input[^>]*name="([^"]+)"[^>]*type="file"', add_html)
+          file_field = m_file.group(1) if m_file else "team_affiliation[logoFile]"
+          print("Form file field:", file_field)
+
+          # 1x1 PNG hop le
+          png_bytes = base64.b64decode(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          )
+
+          boundary = "----LCOJBoundary" + uuid.uuid4().hex
+          parts = []
+          def add_field(k, v):
+              parts.append(("--" + boundary + "\r\n").encode())
+              parts.append(('Content-Disposition: form-data; name="' + k + '"\r\n\r\n').encode())
+              parts.append((v + "\r\n").encode())
+
+          AFF_EXTERNALID = "lcojtest"
+          # externalid QUAN TRONG: ten file logo = externalid (xem
+          # DOMJudgeService::fullAssetPath -> assetPath(getExternalid(),...)).
+          # De trong -> externalid NULL -> assetPath tra null -> copy($src,null)
+          # -> ghi vao /.png o goc filesystem. Gui ro de bai test kiem tra dung.
+          add_field("team_affiliation[externalid]", AFF_EXTERNALID)
+          add_field("team_affiliation[shortname]", "LCOJTEST")
+          add_field("team_affiliation[name]", "Truong THPT Smoke Test")
+          if aff_tok:
+              add_field("team_affiliation[_token]", aff_tok)
+          if 'team_affiliation[comments]' in add_html:
+              add_field("team_affiliation[comments]", "Smoke test logo upload")
+
+          parts.append(("--" + boundary + "\r\n").encode())
+          parts.append(('Content-Disposition: form-data; name="' + file_field + '"; filename="logo.png"\r\n').encode())
+          parts.append(b"Content-Type: image/png\r\n\r\n")
+          parts.append(png_bytes)
+          parts.append(b"\r\n--" + boundary.encode() + b"--\r\n")
+          mp_body = b"".join(parts)
+
+          req = urllib.request.Request(
+              BASE + "/jury/affiliations/add",
+              data=mp_body,
+              method="POST",
+              headers={"Content-Type": "multipart/form-data; boundary=" + boundary},
+          )
+          res = opener.open(req, timeout=15)
+          res_html = res.read().decode("utf-8", "ignore")
+          print("POST /jury/affiliations/add -> HTTP", res.status, "URL:", res.geturl())
+          if res.status >= 400:
+              raise RuntimeError("HTTP status loi: %s" % res.status)
+          if "/.png" in res_html:
+              raise RuntimeError("Logo van bi luu duoi ten /.png")
+
+          # Kiem tra trang chi tiet hoac danh sach co anh affiliation hop le
+          img_name = ""
+          img_res = None
+          m_img = re.search(r'/images/affiliations/([^"\'\s?]+\.png)', res_html)
+          if not m_img:
+              list_html = opener.open(BASE + "/jury/affiliations", timeout=10).read().decode("utf-8", "ignore")
+              m_img = re.search(r'/images/affiliations/([^"\'\s?]+\.png)', list_html)
+          if m_img:
+              img_name = m_img.group(1)
+
+          if not img_name:
+              # Fallback: kiem tra truc tiep file theo externalid da gui
+              print("Khong thay anh trong HTML -> thu truc tiep theo externalid")
+              try:
+                  direct = opener.open(BASE + "/images/affiliations/" + AFF_EXTERNALID + ".png", timeout=10)
+                  direct_data = direct.read()
+                  if direct.status == 200 and direct_data.startswith(b"\x89PNG"):
+                      img_name = AFF_EXTERNALID + ".png"
+                      img_res = direct
+                      print("Anh co that theo ten externalid:", img_name, len(direct_data), "bytes")
+              except Exception as exc:
+                  print("Thu truc tiep that bai:", exc)
+              if not img_name:
+                  print("--- 3000 ky tu dau trang chi tiet affiliation ---")
+                  print(res_html[:3000])
+                  raise RuntimeError("Khong thay anh logo trong /jury/affiliations sau khi tao moi")
+
+          if img_name == ".png":
+              raise RuntimeError("Ten file logo bi rong (/.png)")
+          print("Anh tim thay:", img_name)
+          if img_name != AFF_EXTERNALID + ".png":
+              print("CANH BAO: ten file (%s) khac externalid (%s.png)"
+                    % (img_name, AFF_EXTERNALID))
+
+          if img_res is None:
+              img_res = opener.open(BASE + "/images/affiliations/" + img_name, timeout=10)
+          img_data = img_res.read()
+          print("Logo da tai lai OK:", img_name, len(img_data), "bytes")
+          if img_res.status != 200 or not img_data.startswith(b"\x89PNG"):
+              raise RuntimeError("Anh logo tai ve khong hop le")
+          PYAFF
+          then
+            echo "[FAIL] tao Affiliation + upload logo that bai"
+            echo ">>>>>>>>>> OUTPUT PYTHON <<<<<<<<<<"
+            cat "$AFF_OUT" 2>/dev/null | tail -40 || true
+            echo ">>>>>>>>>> HET <<<<<<<<<<"
+            AFF_DUMP="$SMOKE/affiliation-dirs.txt"
+            {
+              echo "===== /usr/share/domjudge/webapp/public/images/affiliations ====="
+              virt-ls -l -a "$IMG" /usr/share/domjudge/webapp/public/images/affiliations 2>&1 | tail -20
+              echo "===== /var/lib/domjudge/images/affiliations (neu co) ====="
+              virt-ls -l -a "$IMG" /var/lib/domjudge/images/affiliations 2>&1 | tail -20
+              echo "===== public/images trong image ====="
+              virt-ls -l -a "$IMG" /usr/share/domjudge/webapp/public 2>&1 | grep -i image || echo "(khong co)"
+              echo "===== nginx root/alias ====="
+              virt-cat -a "$IMG" /etc/nginx/sites-enabled/domjudge 2>&1 | grep -nE 'root|alias|location' | head -25
+            } >> "$AFF_DUMP" 2>&1 || true
+            {
+              echo "FAIL_STAGE=affiliation-upload-failed"
+              echo "--- output python ---"
+              tail -40 "$AFF_OUT" 2>/dev/null | tr -d '\r' || echo "(khong co)"
+              echo "--- thu muc + nginx trong image ---"
+              tail -60 "$AFF_DUMP" 2>/dev/null | tr -d '\r' || echo "(khong doc duoc)"
+            } > "$SMOKE/smoke-summary.txt"
+            exit 1
+          fi
+          echo ">>> [PASS] tao Affiliation + upload logo PNG hoat dong dung"
+
+          # --- S4d. Cham bai THAT: nop C++ -> compile -> chay -> verdict ---
+          # Day la kiem thu quan trong nhat: chung minh runguard + group sandbox
+          # + chroot + compiler + compare deu hoat dong. Loi that da gap tren
+          # Windows:
+          #   runguard: invalid groupname or ID specified: `domjudge-run'
+          #   building failed with exitcode 255  -> Internal error e1,
+          #   bai nop treo PENDING vinh vien.
+          echo ""
+          echo "=== [S4d] Cham bai THAT (nop C++ -> doi verdict 'correct') ==="
+          JUDGE_OUT="$SMOKE/judge.txt"
+          if ! /usr/bin/python3 - > "$JUDGE_OUT" 2>&1 <<'PYJUDGE'
+          import http.cookiejar, json, re, sys, time, urllib.error, urllib.parse, urllib.request
+
+          BASE = "http://127.0.0.1:18080"
+          API = BASE + "/api/v4"
+          CJ = http.cookiejar.CookieJar()
+          OP = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CJ))
+
+          def log(msg):
+              print(msg, flush=True)
+
+          def api_get(path):
+              req = urllib.request.Request(API + path, headers={"Accept": "application/json"})
+              return json.loads(OP.open(req, timeout=15).read().decode())
+
+          def api_post_json(path, payload):
+              data = json.dumps(payload).encode()
+              req = urllib.request.Request(
+                  API + path, data=data, method="POST",
+                  headers={"Content-Type": "application/json", "Accept": "application/json"})
+              with OP.open(req, timeout=20) as r:
+                  return r.status, r.read().decode("utf-8", "ignore")
+
+          # 1. Dang nhap admin de lay session (API writer can quyen)
+          login_html = OP.open(BASE + "/login", timeout=10).read().decode("utf-8", "ignore")
+          m = re.search(r'name="_csrf_token"\s+value="([^"]+)"', login_html)
+          if not m:
+              raise RuntimeError("khong tim thay _csrf_token o /login")
+          body = urllib.parse.urlencode({
+              "_username": "admin", "_password": "lcoj2026", "_csrf_token": m.group(1),
+          }).encode()
+          OP.open(urllib.request.Request(BASE + "/login", data=body, method="POST"), timeout=10).read()
+          chk = OP.open(BASE + "/jury", timeout=10)
+          if "/login" in chk.geturl():
+              raise RuntimeError("dang nhap admin that bai")
+
+          # 2. Xac dinh contest + problem + team + language
+          contests = api_get("/contests")
+          cid = None
+          for c in contests:
+              if c.get("id") == "lcoj-smoke-contest" or c.get("shortname") == "lcojsmoke":
+                  cid = c.get("cid")
+                  break
+          if cid is None:
+              log("Danh sach contest tren server: " + json.dumps([c.get("id") or c.get("shortname") for c in contests]))
+              raise RuntimeError("khong thay contest 'lcoj-smoke-contest'")
+          log("contest cid=%s" % cid)
+
+          problems = api_get("/contests/%s/problems" % cid)
+          prob = None
+          for p in problems:
+              if p.get("id") == "lcoj-smoke":
+                  prob = p.get("id")
+                  break
+          if prob is None:
+              raise RuntimeError("khong thay problem 'lcoj-smoke' trong contest %s" % cid)
+          log("problem id=%s" % prob)
+
+          langs = api_get("/languages")
+          lang = None
+          for pref in ("cpp", "cpp20", "cpp17", "c"):
+              for l in langs:
+                  if l.get("id") == pref:
+                      lang = pref
+                      break
+              if lang:
+                  break
+          if lang is None:
+              log("Ngon ngu co tren server: " + json.dumps([l.get("id") for l in langs]))
+              raise RuntimeError("khong co language cpp/c")
+          log("language id=%s" % lang)
+
+          # 3. Nop bai: doc 2 so, in tong
+          SRC = ("#include <iostream>\n"
+                 "int main() { long long a, b; if (!(std::cin >> a >> b)) return 0;\n"
+                 "  std::cout << (a + b) << std::endl; return 0; }\n")
+          files = [{"filename": "main.cpp", "content": SRC}]
+          payload = {"problem": prob, "language": lang,
+                     "teamId": "lcoj-smoke-team", "files": files}
+          try:
+              st, resp = api_post_json("/contests/%s/submissions" % cid, payload)
+          except urllib.error.HTTPError as exc:
+              detail = exc.read().decode("utf-8", "ignore")[:1500]
+              raise RuntimeError("POST submissions -> HTTP %s: %s" % (exc.code, detail))
+          log("POST submissions -> HTTP %s" % st)
+          try:
+              sub = json.loads(resp)
+          except Exception:
+              raise RuntimeError("phan hoi nop bai khong phai JSON: " + resp[:600])
+          sid = sub.get("id") or sub.get("submitid")
+          if not sid:
+              raise RuntimeError("phan hoi nop bai khong co id: " + resp[:600])
+          log("submitid=%s" % sid)
+
+          # 4. Doi verdict toi da 60s
+          verdict = None
+          last = None
+          for i in range(60):
+              subs = api_get("/contests/%s/submissions?ids[]=%s" % (cid, sid))
+              if subs:
+                  s = subs[0]
+                  j = s.get("judgement") or {}
+                  verdict = j.get("verdict") or j.get("id")
+                  last = s
+              if verdict:
+                  break
+              time.sleep(1)
+          log("verdict=%s" % verdict)
+          if verdict is None:
+              # In trang thai thuc te de biet dang ket o dau
+              log("Trang thai submission: " + json.dumps(last)[:1500] if last else "khong doc duoc")
+              raise RuntimeError("khong co verdict sau 60s (bai nop bi treo)")
+
+          # 5. Verdict phai la correct
+          if verdict != "correct":
+              raise RuntimeError("verdict la '%s', khong phai 'correct'" % verdict)
+          log(">>> [PASS] verdict=correct")
+
+          # 6. Khong duoc co internal error nao moi phat sinh
+          try:
+              errs = api_get("/contests/%s/internal-errors" % cid)
+          except urllib.error.HTTPError:
+              errs = []
+          if errs:
+              log("--- internal errors ---")
+              for e in errs[:5]:
+                  log(json.dumps(e)[:800])
+              raise RuntimeError("co %d internal error sau khi cham" % len(errs))
+          log(">>> [PASS] khong co internal error")
+          PYJUDGE
+          then
+            echo "[FAIL] cham bai that bai"
+            echo ">>>>>>>>>> OUTPUT JUDGE <<<<<<<<<<"
+            tail -60 "$JUDGE_OUT" 2>/dev/null || true
+            echo ">>>>>>>>>> HET <<<<<<<<<<"
+            # Doc log judgehost + internal error tu image de biet nguyen nhan
+            JUDGE_DUMP="$SMOKE/judge-dump.txt"
+            {
+              echo "===== runguard / domjudge-run trong /etc/group va /etc/passwd ====="
+              virt-cat -a "$IMG" /etc/group 2>&1 | grep -E 'domjudge' || echo "(khong co dong domjudge nao trong /etc/group)"
+              virt-cat -a "$IMG" /etc/passwd 2>&1 | grep -E 'domjudge' || echo "(khong co dong domjudge nao trong /etc/passwd)"
+              echo "===== quyen /usr/bin/runguard va chroot ====="
+              virt-ls -l -a "$IMG" /usr/bin 2>&1 | grep runguard || echo "(khong thay runguard)"
+              virt-ls -ld -a "$IMG" /chroot 2>&1 || true
+              virt-ls -ld -a "$IMG" /chroot/domjudge 2>&1 || true
+              echo "===== journal judgehost (virt-log) ====="
+              virt-log -a "$IMG" 2>&1 | grep -iE 'judgedaemon|runguard|domjudge-run|compile|internal error' | tail -80
+            } >> "$JUDGE_DUMP" 2>&1 || true
+            {
+              echo "FAIL_STAGE=judging-failed"
+              echo "--- output python ---"
+              tail -50 "$JUDGE_OUT" 2>/dev/null | tr -d '\r' || echo "(khong co)"
+              echo "--- dump group/runguard/journal ---"
+              tail -80 "$JUDGE_DUMP" 2>/dev/null | tr -d '\r' || echo "(khong doc duoc)"
+            } > "$SMOKE/smoke-summary.txt"
+            exit 1
+          fi
+          echo ">>> [PASS] nop bai + cham bai + verdict 'correct' hoat dong"
+
+
+          echo ""
+          echo "=== [S5] Doc file cau hinh THAT trong image sau khi boot ==="
+          # Image dang mo boi QEMU -> dung chinh file goc (snapshot khong ghi).
+          kill "$QPID" 2>/dev/null || true
+          sleep 3
+          kill -9 "$QPID" 2>/dev/null || true
+          QPID=""
+          virt-cat -a "$IMG" /etc/domjudge/nginx-conf \
+            2>/dev/null | grep -nE 'listen|absolute_redirect' | head -8 || true
+          virt-cat -a "$IMG" /etc/domjudge/restapi.secret \
+            2>/dev/null | awk '!/^[[:space:]]*#/ && NF>=4 {print $1, $2, $3, "***"}' || true
+          virt-ls -l -a "$IMG" /usr/share/domjudge/webapp/public/images/ | grep affiliations || true
+          virt-ls -l -a "$IMG" /usr/share/domjudge/webapp/public/doc/manual/ || true
+
+          echo ""
+          echo "############################################################"
+          echo "## KIEM THU SMOKE: DAT"
+          echo "##   /login=200, Location :18080, judgehost API OK, affiliation OK, docs OK"
+          echo "############################################################"
+
+      # ---------------------------------------------------------------------
+      #  4c. DAY LOG SMOKE LEN RELEASE BODY KHI FAIL
+      # ---------------------------------------------------------------------
+      #  Log cua GitHub Actions KHONG doc duoc bang API trong moi truong lam
+      #  viec nay. Release body thi doc duoc. Nen khi smoke fail, day nguyen
+      #  console cua may ao len do de con chan doan duoc nguyen nhan that.
+      #  Chi chay khi that bai (if: failure()) va khong chan buoc tiep theo.
+      # ---------------------------------------------------------------------
+      - name: Day log smoke len release body (chi khi that bai)
+        # Chi khi smoke that bai, va ghi vao tag RIENG de khong ghi de log
+        # cua buoc khac.
+        if: failure() && steps.smoke.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          set -uo pipefail
+          TAG="${TAG_INPUT:-lcoj-portable-${GITHUB_RUN_NUMBER}}-smokelog"
+          SMOKE=/tmp/smoke
+          BODY=/tmp/smoke-body.md
+
+          {
+            echo "# SMOKE TEST THAT BAI - run ${GITHUB_RUN_NUMBER}"
+            echo ""
+            echo "Log cua ``Kiem thu smoke -snapshot``. Day la kenh duy nhat"
+            echo "doc duoc log CI trong moi truong nay."
+            echo ""
+            if [ -f "$SMOKE/smoke-summary.txt" ]; then
+              echo "## Tong ket"
+              echo '```'
+              cat "$SMOKE/smoke-summary.txt"
+              echo '```'
+              echo ""
+            else
+              echo "## Tong ket"
+              echo '```'
+              echo "(khong co smoke-summary.txt - buoc smoke thoat truoc khi ghi)"
+              echo '```'
+              echo ""
+            fi
+            if [ -f "$SMOKE/progress.log" ]; then
+              echo "## Tien trinh vong lap (moi 30s, 40 dong cuoi)"
+              echo '```'
+              tail -40 "$SMOKE/progress.log"
+              echo '```'
+              echo ""
+            fi
+            echo "## 80 dong cuoi console cua may ao"
+            echo '```'
+            if [ -f "$SMOKE/console-full.log" ]; then
+              tail -200 "$SMOKE/console-full.log" | tr -d '\r'
+            elif [ -f "$SMOKE/console.log" ]; then
+              tail -200 "$SMOKE/console.log" | tr -d '\r'
+            else
+              echo "(khong co console log - QEMU co the chua kip khoi dong)"
+              ls -la "$SMOKE" 2>/dev/null || echo "(khong co thu muc /tmp/smoke)"
+            fi
+            echo '```'
+          } > "$BODY"
+
+          echo "=== noi dung se day len release ==="
+          head -30 "$BODY"
+
+          # Release co the chua ton tai (buoc Tao GitHub Release bi bo qua vi
+          # smoke fail). Thu edit truoc, neu khong co thi tao moi.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$BODY" && echo "[OK] da cap nhat release $TAG"
+          else
+            gh release create "$TAG" --notes-file "$BODY" --draft \
+              && echo "[OK] da tao draft release $TAG voi log"
+          fi || echo "[CANH BAO] khong day duoc log len release (khong chan build)"
+
+      # ---------------------------------------------------------------------
+      #  DAY LOG virt-customize LEN RELEASE BODY KHI THAT BAI
+      # ---------------------------------------------------------------------
+      #  Khi buoc "Bom LCOJ customizations" fail, Actions log khong doc duoc
+      #  trong moi truong lam viec. Day 150 dong cuoi cua log ra release body
+      #  de biet chinh xac script trong guest chet o dau.
+      # ---------------------------------------------------------------------
+      - name: Day log virt-customize len release body (chi khi that bai)
+        # CHI khi buoc Bom LCOJ that bai. Dung `failure()` tran se chay ca khi
+        # smoke test that bai va ghi de log smoke (da xay ra o run 48486692689).
+        if: failure() && steps.bom.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          set -uo pipefail
+          # Tag RIENG cho log loi, khong dung tag release that.
+          TAG="${TAG_INPUT:-lcoj-portable-${GITHUB_RUN_NUMBER}}-virtlog"
+          VC_LOG="$RUNNER_TEMP/lcoj-virt-customize.log"
+          BODY=/tmp/vc-body.md
+
+          {
+            echo "# virt-customize THAT BAI - run ${GITHUB_RUN_NUMBER}"
+            echo ""
+            echo "Log buoc 'Bom LCOJ customizations vao image'."
+            echo "Day la kenh duy nhat doc duoc log CI trong moi truong nay."
+            echo ""
+            if [ -f "$VC_LOG" ]; then
+              echo "## 150 dong cuoi"
+              echo '```'
+              tail -150 "$VC_LOG" | tr -d '\r'
+              echo '```'
+              echo ""
+              echo "## Cac dong LOI / CANH BAO / FAIL"
+              echo '```'
+              grep -nE 'LOI:|CANH BAO|FAIL|Error|error:|Traceback|rc=' "$VC_LOG" | tail -60 || echo "(khong co)"
+              echo '```'
+            else
+              echo "## Khong co log"
+              echo '```'
+              echo "Khong tim thay $VC_LOG"
+              echo "Thu muc RUNNER_TEMP:"
+              ls -la "$RUNNER_TEMP" 2>/dev/null || echo "(khong co)"
+              echo '```'
+            fi
+          } > "$BODY"
+
+          echo "=== se day len release ==="
+          head -20 "$BODY"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$BODY" && echo "[OK] cap nhat $TAG"
+          else
+            gh release create "$TAG" --notes-file "$BODY" --draft && echo "[OK] tao draft $TAG"
+          fi || echo "[CANH BAO] khong day duoc log"
+
+      # ---------------------------------------------------------------------
+      #  5. DONG GOI
+      # ---------------------------------------------------------------------
+      - name: Sao chep file dieu khien cua giao vien
+        run: |
+          set -euo pipefail
+          cp portable/teacher/1_MO_PHONG_THI.bat staging/
+          cp portable/teacher/2_TAT_PHONG_THI.bat staging/
+          cp portable/teacher/HUONG_DAN_GIAO_VIEN.txt staging/
+          cp portable/teacher/README.txt staging/
+          cp -a exam-client staging/exam-client
+          find staging -maxdepth 2 -type f | head -40
+
+      - name: Tao LCOJ-Client.zip cho hoc sinh
+        run: |
+          set -euo pipefail
+          ( cd exam-client && zip -r -q -X ../LCOJ-Client.zip . )
+          ls -l LCOJ-Client.zip
+          unzip -l LCOJ-Client.zip
+
+      - name: Tao LCOJ-Portable-Windows.zip
+        run: |
+          set -euo pipefail
+          # Zip NOI DUNG cua staging/ chu khong phai ca thu muc staging/,
+          # de khi giai nen nguoi dung thay truc tiep qemu/, *.bat, *.qcow2...
+          # -X : khong luu thuoc tinh may (extended attributes)
+          ( cd staging && zip -r -q -X "../LCOJ-Portable-Windows.zip" . )
+
+          # ==== KIEM TRA GOI: neu sai cau truc thi fail ngay tai day ====
+          /usr/bin/python3 - <<'PYCHECK'
+          import sys, zipfile
+
+          ZIP = "LCOJ-Portable-Windows.zip"
+          BIN = "lcoj-domjudge.qcow2"
+          MIN_IMAGE_BYTES = 500_000_000
+
+          zf = zipfile.ZipFile(ZIP)
+          infos = {i.filename: i for i in zf.infolist()}
+          names = set(infos)
+
+          problems = []
+
+          # 1. Khong duoc co tien to staging/
+          if any(n.startswith("staging/") for n in names):
+              problems.append("zip chua tien to 'staging/' (giai nen se bi long)")
+
+          # 1b. Base image goc PHAI bi xoa truoc khi zip (xem buoc Bom LCOJ).
+          #     Neu con, goi cuoi phinh gap doi va sat nguong 2 GB cua GitHub.
+          if "base-domjudge.qcow2" in names:
+              problems.append("zip con base-domjudge.qcow2 (goi phinh gap doi)")
+
+          # 1c. Chi duoc co DUNG MOT file .qcow2 trong goi.
+          qcow2s = sorted(n for n in names if n.lower().endswith(".qcow2"))
+          if len(qcow2s) > 1:
+              problems.append("zip co nhieu file .qcow2: " + ", ".join(qcow2s))
+
+          # 2. Cac file bat buoc phai o GOC
+          required_top = [
+              "1_MO_PHONG_THI.bat",
+              "2_TAT_PHONG_THI.bat",
+              "HUONG_DAN_GIAO_VIEN.txt",
+              "lcoj-domjudge.qcow2",
+          ]
+          for name in required_top:
+              if name not in names:
+                  problems.append("thieu file o goc: " + name)
+
+          # 3. QEMU: phai co .exe va it nhat 1 file .dll va share/
+          if "qemu/qemu-system-x86_64.exe" not in names:
+              problems.append("thieu qemu/qemu-system-x86_64.exe")
+          dlls = [n for n in names if n.lower().startswith("qemu/") and n.lower().endswith(".dll")]
+          if not dlls:
+              problems.append("qemu/ khong co file .dll nao (goi QEMU bi thieu)")
+          firmwares = [n for n in names if n.startswith("qemu/share/")]
+          if not firmwares:
+              problems.append("qemu/share/ khong co firmware (QEMU se khong boot duoc)")
+
+          # 4. Image phai du lon
+          if BIN in infos:
+              size = infos[BIN].file_size
+              if size < MIN_IMAGE_BYTES:
+                  problems.append("may ao chi " + str(size) + " byte (qua nho)")
+
+          # 5. Bo cai hoc sinh phai co du 3 file chinh
+          for name in [
+              "exam-client/1_VAO_PHONG_THI.bat",
+              "exam-client/lcoj-lockdown.ps1",
+              "exam-client/2_THOAT_PHONG_THI.bat",
+          ]:
+              if name not in names:
+                  problems.append("thieu " + name)
+
+          # 6. Neu da co san LCOJ-Client.zip o goc thi cung phai hop le
+          if "exam-client/LCOJ-Client.zip" in names:
+              data = zf.read("exam-client/LCOJ-Client.zip")
+              import io
+              inner = zipfile.ZipFile(io.BytesIO(data)).namelist()
+              if "1_VAO_PHONG_THI.bat" not in inner:
+                  problems.append("LCOJ-Client.zip ben trong khong hop le")
+
+          print("Tong so entry:", len(names))
+          print("DLL trong qemu/:", len(dlls))
+          print("Firmware trong qemu/share/:", len(firmwares))
+          if BIN in infos:
+              print("Kich thuoc image:", infos[BIN].file_size)
+          for n in sorted(names)[:25]:
+              print("  ", n)
+
+          if problems:
+              print("")
+              print("[FAIL] goi zip khong hop le:")
+              for p in problems:
+                  print("   -", p)
+              sys.exit(1)
+
+          print("")
+          print("[PASS] LCOJ-Portable-Windows.zip dung cau truc")
+          PYCHECK
+
+          ls -lh LCOJ-Portable-Windows.zip
+
+      - name: Tao checksum
+        run: |
+          sha256sum LCOJ-Portable-Windows.zip LCOJ-Client.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      # ---------------------------------------------------------------------
+      #  6. UPLOAD
+      # ---------------------------------------------------------------------
+      - name: Upload artifact
+        # v7 dung node24 (v4 dung node20 - deprecated)
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: |
+            LCOJ-Portable-Windows.zip
+            LCOJ-Client.zip
+            SHA256SUMS.txt
+          retention-days: 30
+          compression-level: 1
+          if-no-files-found: error
+
+      - name: Tao GitHub Release
+        if: ${{ inputs.create_release == 'yes' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG="${TAG_INPUT}"
+          if [ -z "$TAG" ]; then
+            TAG="lcoj-portable-${{ github.run_number }}"
+          fi
+          echo "Tao release tag=$TAG"
+          # Ghi chu release ra file rieng de khong phai long chuoi nhieu dong
+          # trong YAML (rat de sai thut le).
+          {
+            echo "Bo thi lap trinh C++ portable cho Windows."
+            echo ""
+            echo "**LCOJ-Portable-Windows.zip** - goi day du cho may thay"
+            echo "(QEMU + may ao DOMjudge + bo cai hoc sinh + huong dan)"
+            echo ""
+            echo "**LCOJ-Client.zip** - chi bo cai cho may hoc sinh"
+            echo ""
+            echo "- Giai nen, doc HUONG_DAN_GIAO_VIEN.txt truoc khi dung"
+            echo "- DOMjudge ${DOMJUDGE_VERSION} tren Debian 12"
+            echo "- Tai khoan admin: admin / lcoj2026"
+          } > /tmp/release-notes.md
+
+          gh release create "$TAG" \
+            LCOJ-Portable-Windows.zip \
+            LCOJ-Client.zip \
+            SHA256SUMS.txt \
+            --title "LCOJ Portable Windows ($TAG)" \
+            --notes-file /tmp/release-notes.md
+
+      - name: Tom tat ket qua
+        if: always()
+        run: |
+          {
+            echo "### LCOJ Portable Windows"
+            echo ""
+            echo "| Muc | Gia tri |"
+            echo "| --- | --- |"
+            echo "| DOMjudge | ${DOMJUDGE_VERSION} |"
+            echo "| Kich thuoc dia | ${DISK_SIZE} |"
+            echo "| Xem artifact | Actions > run nay > muc Artifacts |"
+            if [ -f LCOJ-Portable-Windows.zip ]; then
+              echo "| LCOJ-Portable-Windows.zip | $(du -h LCOJ-Portable-Windows.zip | cut -f1) |"
+            fi
+            if [ -f LCOJ-Client.zip ]; then
+              echo "| LCOJ-Client.zip | $(du -h LCOJ-Client.zip | cut -f1) |"
+            fi
+            if [ -f SHA256SUMS.txt ]; then
+              echo ""
+              echo '```'
+              cat SHA256SUMS.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

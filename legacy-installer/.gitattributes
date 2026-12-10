@@ -1,0 +1,2 @@
+# Script shell phải giữ LF, nếu không sẽ lỗi "bad interpreter" khi chạy trên Linux
+install.sh text eol=lf

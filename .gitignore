@@ -1,0 +1,78 @@
+# ============================================================================
+#  LCOJ / DOMjudge Docker
+# ============================================================================
+
+# --- File image / backup nang: KHONG BAO GIO push len Git -----------------
+# Gói offline (1.5 - 2.5 GB) và mọi file .tar / .tar.gz / .tgz đều bị chặn.
+*.tar
+*.tar.gz
+*.tgz
+*.tar.bz2
+*.tar.xz
+*.zip
+*.7z
+
+# Thư mục kết quả đóng gói offline của export-offline.ps1
+lcoj-offline-package/
+
+# Dump database / backup (không chứa dữ liệu contest lên Git)
+*.sql
+*.sql.gz
+backup/
+backups/
+
+# --- Giao diện: GIỮ LẠI custom-ui/ để commit các thay đổi LCOJ --------------
+# (không thêm rule nào ignore custom-ui/ ở đây)
+#
+# Chỉ bỏ qua các thư mục tạm do setup.ps1 tạo ra trong lúc chép giao diện.
+custom-ui/.tmp-templates/
+custom-ui/.tmp-public/
+
+# --- Windows ---
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# --- Editor / IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.netlify/
+
+# --- Log / file tạm ---
+*.log
+logs/
+tmp/
+temp/
+.env.local
+.env.*.local
+
+# --- Python (script tiện ích nếu có) ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ============================================================================
+#  Goi portable cho Windows
+# ============================================================================
+
+# Ket qua build cua GitHub Actions / chay tay
+staging/
+LCOJ-Client.zip
+LCOJ-Portable-Windows.zip
+lcoj-domjudge.qcow2
+*.qcow2
+
+# Trang thai QEMU khi chay tren may thay
+.qemu.pid
+.qemu-accel.txt
+qemu-console.log
+qemu/
+
+# PSScriptAnalyzer / tar tam
+PSScriptAnalyzerSettings.psd1

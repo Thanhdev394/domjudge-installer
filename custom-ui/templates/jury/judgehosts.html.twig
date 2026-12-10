@@ -1,0 +1,50 @@
+{% extends "jury/base.html.twig" %}
+{% import "jury/jury_macros.twig" as macros %}
+
+{% block title %}May cham bai - {{ parent() }}{% endblock %}
+
+{% block extrahead %}
+    {{ parent() }}
+    {{ macros.table_extrahead() }}
+{% endblock %}
+
+{% block content %}
+
+    <h1>May cham bai</h1>
+
+    <div data-ajax-refresh-target>
+        {% include 'jury/partials/judgehost_list.html.twig' %}
+    </div>
+
+    {%- if is_granted('ROLE_ADMIN') %}
+
+        <div class="mb-4">
+            <form action="{{ path('jury_judgehost_enable_all') }}" method="post" class="d-inline">
+                <button type="submit" name="cmd-enable" class="btn btn-success">
+                    <i class="fas fa-play"></i>
+                    Bat dau tat ca may cham
+                </button>
+            </form>
+            <form action="{{ path('jury_judgehost_disable_all') }}" method="post" class="d-inline">
+                <button type="submit" name="cmd-disable" class="btn btn-warning">
+                    <i class="fas fa-pause"></i>
+                    Tam dung tat ca may cham
+                </button>
+            </form>
+            {% if not all_checked_in_recently %}
+                <form action="{{ path('jury_judgehost_autohide') }}" method="post" class="d-inline">
+                    <button type="submit" name="cmd-autohide" class="btn btn-warning">
+                        <i class="fas fa-trash"></i>
+                        Tu dong an may cham cu
+                    </button>
+                </form>
+            {% endif %}
+            <div class="d-inline">
+                {{ button(path('jury_judgehost_edit', {'include_hidden': false}), 'Sua may cham dang hien', 'secondary', 'edit') }}
+                {{ button(path('jury_judgehost_edit'), 'Sua tat ca may cham', 'secondary', 'edit') }}
+            </div>
+        </div>
+
+    {%- endif %}
+
+{% endblock %}

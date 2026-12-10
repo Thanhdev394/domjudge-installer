@@ -1,0 +1,94 @@
+# =============================================================================
+#  docker-compose.init.yml — CHỈ DÙNG NỘI BỘ CHO setup.ps1 (bước 1)
+# =============================================================================
+#  Đây là `docker-compose.yml` nhưng KHÔNG bind-mount ./custom-ui/templates và
+#  ./custom-ui/public. Mục đích: lần chạy đầu tiên domserver phải thấy giao
+#  diện gốc nằm trong image, để setup.ps1 còn `docker cp` nó ra máy thật.
+#
+#  Nếu bind-mount vào ./custom-ui khi thư mục còn rỗng, Docker sẽ tạo thư mục
+#  rỗng trên Windows và che mất giao diện gốc => trang web trắng.
+#
+#  setup.ps1 chạy file này bằng:
+#      docker compose -f docker-compose.init.yml up -d
+#  rồi `docker compose -f docker-compose.init.yml down` (không dùng -v, để giữ
+#  lại database + file .secret trong volume).
+#
+#  KHÔNG chạy file này để "dùng thật": nó chỉ có mariadb + domserver.
+#  Dùng docker-compose.yml cho mọi thao tác thường ngày.
+# =============================================================================
+
+name: lcoj-domjudge
+
+services:
+
+  mariadb:
+    image: mariadb:10.11
+    container_name: lcoj-mariadb
+    hostname: mariadb
+    restart: 'no'
+    environment:
+      MYSQL_ROOT_PASSWORD: root_pass
+      MYSQL_DATABASE: domjudge
+      MYSQL_USER: domjudge
+      MYSQL_PASSWORD: domjudge_pass
+      TZ: Asia/Ho_Chi_Minh
+    command:
+      - --max-connections=1000
+      - --max-allowed-packet=1073741824
+      - --innodb-log-file-size=268435456
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb -uroot -p\"$$MYSQL_ROOT_PASSWORD\" -e 'SELECT 1' >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+    networks:
+      - lcoj
+
+  domserver:
+    image: domjudge/domserver:latest
+    container_name: lcoj-domserver
+    hostname: domserver
+    restart: 'no'
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+    environment:
+      CONTAINER_TIMEZONE: Asia/Ho_Chi_Minh
+      APP_ENV: dev
+      JUDGEDAEMON_PASSWORD: lcoj_judge_secret
+      MYSQL_HOST: mariadb
+      MYSQL_DATABASE: domjudge
+      MYSQL_USER: domjudge
+      MYSQL_PASSWORD: domjudge_pass
+      MYSQL_ROOT_PASSWORD: root_pass
+    volumes:
+      # KHÁC BIỆT DUY NHẤT so với docker-compose.yml:
+      # không có ./custom-ui/templates và ./custom-ui/public ở đây.
+      - domserver-etc:/opt/domjudge/domserver/etc
+      - domserver-var:/opt/domjudge/domserver/webapp/var
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost/api >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 60
+      start_period: 300s
+    networks:
+      - lcoj
+
+networks:
+  lcoj:
+    name: lcoj
+    driver: bridge
+
+volumes:
+  mariadb-data:
+    name: lcoj-mariadb-data
+  domserver-etc:
+    name: lcoj-domserver-etc
+  domserver-var:
+    name: lcoj-domserver-var

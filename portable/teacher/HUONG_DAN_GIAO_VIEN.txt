@@ -1,0 +1,339 @@
+﻿========================================================================
+ LCOJ - HƯỚNG DẪN GIÁO VIÊN (PHÒNG THI LẬP TRÌNH C++)
+ Phiên bản Zero-Install - không cần cài đặt, không cần Internet
+========================================================================
+
+MỤC LỤC
+  1. Chuẩn bị trước buổi thi
+  2. Mở phòng thi
+  3. Học sinh vào phòng thi
+  4. Tắt phòng thi
+  5. Tài khoản và địa chỉ
+  6. Xử lý sự cố
+  7. Giới hạn cần biết
+
+
+------------------------------------------------------------------------
+1. CHUẨN BỊ TRƯỚC BUỔI THI
+------------------------------------------------------------------------
+
+1.1. Giải nén thư mục LCOJ-Portable-Windows ra ổ cứng máy thầy.
+
+     Nên để ở thư mục NGẮN, KHÔNG DẤU, VÍ DỤ:
+         C:\LCOJ\
+     (Tránh "C:\Users\Nguyễn Văn A\Desktop\..." vì một số phần mềm
+      không xử lý tốt đường dẫn có dấu tiếng Việt.)
+
+     Sau khi giải nén, thư mục C:\LCOJ\ phải có:
+         qemu\                      thư mục QEMU portable
+         lcoj-domjudge.qcow2        máy ảo (file lớn nhất, ~3-6 GB)
+         1_MO_PHONG_THI.bat
+         2_TAT_PHONG_THI.bat
+         exam-client\               bộ cài phòng thi cho học sinh
+         HUONG_DAN_GIAO_VIEN.txt    file này
+
+1.2. Kiểm tra máy thầy có đủ tài nguyên:
+     - RAM trống: tối thiểu 4 GB (máy ảo dùng 3 GB)
+     - Ổ cứng trống: tối thiểu 10 GB
+     - CPU: 4 lõi trở lên càng tốt
+
+1.3. Kiểm tra máy học sinh đã có:
+     - Microsoft Edge  (có sẵn trên Windows 10/11)
+     - Dev-C++  hoặc  Code::Blocks  (phải cài TRƯỚC)
+     - Tài khoản User thường (KHÔNG cần quyền Administrator)
+
+1.4. Kiểm tra mạng LAN:
+     - Tất cả máy tính (thầy + học sinh) nối chung một switch/đầu hub
+     - Cùng dải IP (ví dụ 192.168.1.x)
+     - KHÔNG cần cáp Internet. Chỉ cần LAN nội bộ.
+
+
+------------------------------------------------------------------------
+2. MỞ PHÒNG THI (máy thầy)
+------------------------------------------------------------------------
+
+2.1. Nhấp đúp file:  1_MO_PHONG_THI.bat
+
+     Cửa sổ đen hiện ra và báo:
+         Tang toc: WHPX - nhanh.
+       hoặc
+         Tang toc: TCG (phan mem) - cham hon WHPX nhung khong can cai gi.
+
+     * Nếu thấy WHPX: máy chấm bài sẽ nhanh.
+     * Nếu thấy TCG:   vẫn chạy được, chỉ chậm hơn. Muốn nhanh hơn,
+       nhờ quản trị viên bật "Windows Hypervisor Platform" trong
+       Control Panel > Programs > Turn Windows features on or off,
+       sau đó khởi động lại máy.
+
+2.2. Chờ 20-60 giây. Script tự kiểm tra mỗi 3 giây và báo:
+
+         [OK] PHONG THI DA SAN SANG
+
+     Khi đó trình duyệt tự mở trang quản trị DOMjudge.
+
+2.3. Nếu sau 210 giây vẫn thấy "[CANH BAO] Chua truy cap duoc":
+     - Xem file qemu-console.log trong C:\LCOJ\ để biết lỗi
+     - Thường do thiếu RAM hoặc cổng 8080 bị chương trình khác chiếm
+     - Tắt bớt ứng dụng nặng (Chrome nhiều tab, Zalo, ...) rồi chạy lại
+
+2.4. Lần chạy ĐẦU TIÊN có thể chậm hơn bình thường 1-2 phút vì
+     Windows Defender đang quét file máy ảo. Các lần sau sẽ nhanh hơn.
+
+
+------------------------------------------------------------------------
+3. HỌC SINH VÀO PHÒNG THI (máy học sinh)
+------------------------------------------------------------------------
+
+3.1. LẤY IP MÁY THẦY - LÀM MỘT LẦN, GHI LÊN BẢNG:
+
+     Trên máy thầy, mở Command Prompt (Win+R, gõ cmd, Enter) và chạy:
+         ipconfig
+
+     Tìm dòng "IPv4 Address" của card mạng LAN đang nối, ví dụ:
+         IPv4 Address. . . . . . . . . . . : 192.168.1.100
+
+     Ghi số này lên bảng cho học sinh đọc. Đây là "IP máy thầy".
+
+3.2. HỌC SINH TẢI BỘ CÀI (khi có LAN, không cần USB):
+
+     Mở trình duyệt bất kỳ trên máy học sinh và gõ:
+         http://192.168.1.100:8080/client/LCOJ-Client.zip
+
+     (Thay 192.168.1.100 bằng IP thật của máy thầy)
+
+     Nhấn tải về, giải nén ra Desktop.
+
+3.3. HỌC SINH CHẠY:
+
+     Nhấp đúp file:  1_VAO_PHONG_THI.bat
+
+     Một cửa sổ hiện ra, yêu cầu nhập:
+         - Ho ten / SBD thi sinh :  ví dụ  Nguyen Van A - 12A1
+         - IP may chu giao vien   :  ví dụ  192.168.1.100
+
+     Bấm VAO PHONG THI.
+
+3.4. BẢNG KIỂM TRA HỆ THỐNG chạy khoảng 5-10 giây và hiện
+     [PASS] / [FAIL] cho từng mục:
+
+         [PASS] Kiem tra da man hinh
+         [PASS] Do phan giai toi da
+         [PASS] Chong dieu khien tu xa (RDP)
+         [PASS] Chong may ao (VMware/VirtualBox/QEMU/Xen/Parallels)
+         [PASS] Phan mem dieu khien tu xa dang chay
+         [PASS] Ket noi toi may chu giao vien
+         [PASS] Trinh duyet mac dinh
+         [PASS] Trinh soan thao C++
+
+     * Tất cả [PASS]  -> máy tự khóa và mở phòng thi.
+     * Có mục [FAIL]  -> đọc dòng ghi chú bên cạnh để biết cách sửa,
+                         sửa xong bấm "Thu lai" (Retry).
+
+     CÁC LỖI THƯỜNG GẶP VÀ CÁCH SỬA:
+
+     [FAIL] Kiem tra da man hinh
+       -> Máy cắm 2 màn hình. Rút bớt 1 màn hình (hoặc bấm Win+P
+          chọn "PC screen only") rồi bấm Thu lai.
+
+     [FAIL] Ket noi toi may chu giao vien
+       -> Sai IP, hoặc dây mạng chưa cắm, hoặc phòng thi trên máy thầy
+          chưa được mở bằng 1_MO_PHONG_THI.bat.
+
+     [FAIL] Trinh soan thao C++
+       -> Máy chưa cài Dev-C++ hoặc Code::Blocks. Báo giám thị cài.
+          Yêu cầu: cài vào Program Files, Program Files (x86), C:\
+          hoặc D:\ để script tự dò được.
+
+     [FAIL] Phan mem dieu khien tu xa dang chay
+       -> TeamViewer / AnyDesk / UltraViewer / RustDesk đang chạy.
+          Thoát hẳn chương trình đó (chuột phải ở khay hệ thống > Exit).
+
+     [FAIL] Chong may ao
+       -> Máy này là máy ảo (VMware/VirtualBox/QEMU/...). Phải thi trên
+          máy thật.
+
+3.5. TRONG LÚC THI, học sinh thấy:
+
+     - Trình duyệt Edge toàn màn hình hiển thị đề bài DOMjudge
+     - Dev-C++ / Code::Blocks đã mở sẵn để viết code
+     - Một thanh ngang trên cùng màn hình:
+
+           Nguyen Van A - 12A1  |  1920x1080  |  Vi pham: 0  |  [Thoat (Giam thi)]
+
+     Phiền "Vi pham: 0" sẽ tăng mỗi khi học sinh cố mở cửa sổ khác.
+     Mọi vi phạm được ghi vào file %TEMP%\lcoj_anticheat.log.
+
+3.6. NẾU CẦN THÊM PHẦN MỀM CHO HỌC SINH:
+     Hiện tại lockdown không chặn Notepad và các chương trình soạn thảo
+     khác đã mở sẵn — nhưng để chắc chắn công bằng, hãy TẮT tất cả
+     chương trình khác trước khi học sinh bấm VAO PHONG THI.
+     Script tự đóng: chrome, coccoc, firefox, zalo, telegram, discord,
+     skype, teams, zoom và Task Manager.
+
+
+------------------------------------------------------------------------
+4. TẮT PHÒNG THI  (QUAN TRỌNG: KHÔNG TẮT MÁY THẦY BẰNG NÚT NGUỒN)
+------------------------------------------------------------------------
+
+4.1. HẾT GIỜ: giám thị bấm nút [Thoat (Giam thi)] trên thanh ngang
+     màn hình của từng học sinh, nhập mật khẩu:
+
+         lcoj2026
+
+     Máy học sinh tự:
+         - Đóng Edge Kiosk
+         - Xóa profile tạm
+         - Trả DisableTaskMgr = 0
+         - Bật lại explorer.exe (Taskbar, Start Menu quay về)
+
+4.2. TẮT PHÒNG THI TRÊN MÁY THẦY:
+
+     Nhấp đúp file:  2_TAT_PHONG_THI.bat
+
+     Script gửi tín hiệu ACPI shutdown -> Linux chạy shutdown bình thường
+     -> MariaDB đóng sạch -> máy ảo tắt an toàn.
+
+     Đợi đến khi thấy:
+         [OK] PHONG THI DA TAT AN TOAN
+
+     Lúc này mới được tắt máy tính / rút điện.
+
+     *** TUYỆT ĐỐI KHÔNG tắt máy thầy bằng nút nguồn khi phòng thi đang
+         chạy - sẽ treo máy ảo và có thể hỏng dữ liệu bài thi. ***
+
+4.3. Nếu máy ảo không tắt sau 120 giây, script sẽ hỏi có ép tắt không.
+     Chỉ chọn "Y" (ép tắt) khi máy ảo treo hoàn toàn.
+
+
+------------------------------------------------------------------------
+5. TÀI KHOẢN VÀ ĐỊA CHỈ
+------------------------------------------------------------------------
+
+  Trang quản trị        http://localhost:8080/
+                        (chỉ mở được trên máy thầy)
+
+  Trang cho học sinh    http://<IP_MAY_THAY>:8080/
+                        (mở được từ mọi máy trong LAN)
+
+  Bộ cài học sinh       http://<IP_MAY_THAY>:8080/client/LCOJ-Client.zip
+
+  Tài khoản admin       admin
+  Mật khẩu admin        lcoj2026
+
+  Mật khẩu thoát máy
+  học sinh              lcoj2026
+
+
+------------------------------------------------------------------------
+6. XỬ LÝ SỰ CỐ
+------------------------------------------------------------------------
+
+6.1. HỌC SINH BỊ MẤT TASKBAR / START MENU SAU KHI THOÁT
+     -> Trên máy học sinh, nhấp đúp:
+            2_THOAT_PHONG_THI.bat
+        (nằm cùng thư mục exam-client đã giải nén)
+
+6.2. MÁY HỌC SINH BỊ TẮT NGUỒN / RESET TRONG LÚC THI
+     -> Bật máy lại. Taskbar sẽ mất và Task Manager bị khóa.
+     -> Nhấp đúp:  2_THOAT_PHONG_THI.bat
+     -> Máy trở lại bình thường, sau đó mới cho học sinh vào lại.
+
+6.3. "KHÔNG MỞ ĐƯỢC TASK MANAGER"
+     -> Đây là chủ ý (DisableTaskMgr = 1).
+     -> Chạy 2_THOAT_PHONG_THI.bat để bỏ khóa.
+
+6.4. MÁY THẦY: "Cong 8080 dang bi mot ung dung khac chiem"
+     -> Có thể đã có một máy ảo khác đang chạy.
+     -> Chạy 2_TAT_PHONG_THI.bat, hoặc mở Task Manager, tìm
+        qemu-system-x86_64.exe và End task.
+
+6.5. MÁY THẦY: QEMU báo thiếu DLL
+     -> Thư mục qemu\ phải chứa cả file .exe VÀ các file .dll.
+     -> Giải nén lại LCOJ-Portable-Windows.zip, đừng chỉ copy mỗi .exe.
+
+6.6. HỌC SINH BÁO "Khong ket noi duoc toi may chu"
+     -> Kiểm tra IP gõ đúng chưa (chạy ipconfig trên máy thầy)
+     -> Kiểm tra dây mạng / switch
+     -> Kiểm tra Windows Firewall trên máy thầy: lần đầu chạy
+        1_MO_PHONG_THI.bat, Windows sẽ hỏi "Allow access" - chọn Allow.
+        Nếu lỡ bấm Cancel: Control Panel > Windows Defender Firewall >
+        Allow an app > tìm qemu-system-x86_64.exe > tích cả Private
+        và Public.
+
+6.7. MUỐN XEM LOG CỦA MÁY ẢO
+     -> File C:\LCOJ\qemu-console.log
+     -> Log chấm bài: mở máy ảo bằng QEMU có hiển thị (xem 7.4)
+
+6.8. MUỐN SAO LƯU BÀI THI
+     -> Trước khi chạy 2_TAT_PHONG_THI.bat, vào
+        http://localhost:8080/jury/export/contest  để xuất contest
+     -> Hoặc copy cả file lcoj-domjudge.qcow2 (sau khi đã tắt máy ảo).
+        File .qcow2 chính là toàn bộ phòng thi, gồm cả dữ liệu bài thi.
+
+
+------------------------------------------------------------------------
+7. GIỚI HẠN CẦN BIẾT (đọc kỹ để không hiểu nhầm là lỗi)
+------------------------------------------------------------------------
+
+7.1. KHÔNG CHẶN ĐƯỢC Ctrl+Alt+Del.
+     Đây là tổ hợp do Windows xử lý ở mức hệ điều hành; KHÔNG phần mềm
+     nào chặn được khi chạy bằng tài khoản thường. Ta chỉ:
+        - Vô hiệu hóa mục "Task Manager" trong màn hình đó
+        - Chặn chức năng "Lock" (khóa máy)
+
+7.2. ALT+F4 VẪN ĐÓNG ĐƯỢC CỬA SỔ EDGE.
+     Khi đó thanh giám thị vẫn còn, vi phạm được đếm và ghi log.
+     Giám thị sẽ thấy "Vi pham" tăng lên.
+
+7.3. HỌC SINH RÀNH MÁY CÓ THỂ TÌM CÁCH THOÁT.
+     Bộ script này là hàng rào NGĂN CẢN + GHI NHẬN, không phải két sắt.
+     Nếu cần chống gian lận tuyệt đối, nhà trường nên:
+        - Bật AppLocker / chính sách nhóm bằng tài khoản Administrator
+        - Hoặc dùng Safe Exam Browser (xem 7.5)
+
+7.4. KHÔNG CHẶN PHÍM BẰNG KEYBOARD HOOK.
+     Kỹ thuật hook bàn phím không hoạt động khi có cửa sổ chạy quyền
+     cao hơn đang mở, và có thể làm treo máy nếu xử lý chậm. Vì vậy
+     bộ script này KHÔNG hứa chặn phím - chỉ giám sát và ghi log.
+
+7.5. SAFE EXAM BROWSER (dự phòng).
+     Trong thư mục exam-client có file: LCOJ-Contest.seb
+     Dùng khi nhà trường đã cài Safe Exam Browser bản Windows.
+     - Mở file .seb từ desktop bình thường, KHÔNG mở từ trong Edge Kiosk
+     - Nhớ sửa IP trong startURL cho đúng phòng máy
+     - Mật khẩu thoát của SEB cũng là: lcoj2026
+
+7.6. MÁY ẢO CHẠY Ở CHẾ ĐỘ TCG SẼ CHẬM.
+     Chấm bài có thể mất 3-10 giây/bài thay vì dưới 1 giây.
+     Nếu cần nhanh: bật "Windows Hypervisor Platform".
+
+7.7. CHỈ HỖ TRỢ 64-BIT.
+     Máy thầy và máy học sinh đều phải là Windows 10/11 64-bit.
+
+
+------------------------------------------------------------------------
+8. DANH SÁCH FILE
+------------------------------------------------------------------------
+
+  Máy thầy (C:\LCOJ\):
+     1_MO_PHONG_THI.bat          mở phòng thi
+     2_TAT_PHONG_THI.bat         tắt phòng thi an toàn
+     lcoj-domjudge.qcow2         máy ảo DOMjudge (dữ liệu bài thi)
+     qemu\                       QEMU portable
+     exam-client\                bộ cài cho học sinh
+     HUONG_DAN_GIAO_VIEN.txt     file này
+     qemu-console.log            log máy ảo (tự sinh khi chạy)
+
+  Máy học sinh (sau khi giải nén LCOJ-Client.zip):
+     1_VAO_PHONG_THI.bat         vào phòng thi
+     lcoj-lockdown.ps1           logic khóa máy
+     2_THOAT_PHONG_THI.bat       khôi phục khẩn cấp
+     2_THOAT_PHONG_THI.ps1       logic khôi phục
+     LCOJ-Contest.seb            cấu hình Safe Exam Browser (dự phòng)
+     README.md                   giải thích chi tiết
+
+
+========================================================================
+ Liên hệ hỗ trợ: bộ phận kỹ thuật của nhà trường
+ Mã nguồn: https://github.com/Thanhdev394/domjudge-installer
+========================================================================
