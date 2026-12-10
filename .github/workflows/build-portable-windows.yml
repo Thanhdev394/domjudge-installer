@@ -822,6 +822,10 @@ jobs:
           # Luu y ve `set -e`: dat `rc=0` TRUOC, roi dung `cmd || rc=$?`.
           # Khong duoc viet `if ! cmd; then rc=0; else rc=$?; fi` vi trong
           # nhanh else thi $? la trang thai cua `!` (luon 0), khong phai cua cmd.
+          # Ghi TOAN BO output cua virt-customize ra file de buoc sau day len
+          # release (Actions log khong doc duoc trong moi truong lam viec).
+          VC_LOG="$RUNNER_TEMP/lcoj-virt-customize.log"
+          : > "$VC_LOG"
           rc=0
           timeout -k 30s 25m virt-customize \
             -a staging/lcoj-domjudge.qcow2 \
@@ -834,7 +838,7 @@ jobs:
             --run-command "/root/lcoj/lcoj-customize.sh" \
             --run-command "rm -rf /root/lcoj" \
             --truncate /etc/machine-id \
-            --no-logfile || rc=$?
+            --no-logfile 2>&1 | tee "$VC_LOG" || rc=${PIPESTATUS[0]}
 
           # rc=124 => timeout da giet tien trinh. Cac ma khac => virt-customize
           # hoac script trong guest that bai (da in thong bao ra stderr o tren).
@@ -849,7 +853,7 @@ jobs:
             exit 1
           fi
 
-          echo "virt-customize xong."
+          echo "virt-customize xong (rc=$rc)." | tee -a "$VC_LOG"
           qemu-img info staging/lcoj-domjudge.qcow2
 
       - name: Nen lai image
@@ -1264,6 +1268,59 @@ jobs:
       #  console cua may ao len do de con chan doan duoc nguyen nhan that.
       #  Chi chay khi that bai (if: failure()) va khong chan buoc tiep theo.
       # ---------------------------------------------------------------------
+      # ---------------------------------------------------------------------
+      #  DAY LOG virt-customize LEN RELEASE BODY KHI THAT BAI
+      # ---------------------------------------------------------------------
+      #  Khi buoc "Bom LCOJ customizations" fail, Actions log khong doc duoc
+      #  trong moi truong lam viec. Day 150 dong cuoi cua log ra release body
+      #  de biet chinh xac script trong guest chet o dau.
+      # ---------------------------------------------------------------------
+      - name: Day log virt-customize len release body (chi khi that bai)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          set -uo pipefail
+          TAG="${TAG_INPUT:-lcoj-portable-${GITHUB_RUN_NUMBER}}"
+          VC_LOG="$RUNNER_TEMP/lcoj-virt-customize.log"
+          BODY=/tmp/vc-body.md
+
+          {
+            echo "# virt-customize THAT BAI - run ${GITHUB_RUN_NUMBER}"
+            echo ""
+            echo "Log buoc 'Bom LCOJ customizations vao image'."
+            echo "Day la kenh duy nhat doc duoc log CI trong moi truong nay."
+            echo ""
+            if [ -f "$VC_LOG" ]; then
+              echo "## 150 dong cuoi"
+              echo '```'
+              tail -150 "$VC_LOG" | tr -d '\r'
+              echo '```'
+              echo ""
+              echo "## Cac dong LOI / CANH BAO / FAIL"
+              echo '```'
+              grep -nE 'LOI:|CANH BAO|FAIL|Error|error:|Traceback|rc=' "$VC_LOG" | tail -60 || echo "(khong co)"
+              echo '```'
+            else
+              echo "## Khong co log"
+              echo '```'
+              echo "Khong tim thay $VC_LOG"
+              echo "Thu muc RUNNER_TEMP:"
+              ls -la "$RUNNER_TEMP" 2>/dev/null || echo "(khong co)"
+              echo '```'
+            fi
+          } > "$BODY"
+
+          echo "=== se day len release ==="
+          head -20 "$BODY"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$BODY" && echo "[OK] cap nhat $TAG"
+          else
+            gh release create "$TAG" --notes-file "$BODY" --draft && echo "[OK] tao draft $TAG"
+          fi || echo "[CANH BAO] khong day duoc log"
+
       - name: Day log smoke len release body (chi khi that bai)
         if: failure()
         env:
