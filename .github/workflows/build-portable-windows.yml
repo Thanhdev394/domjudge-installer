@@ -727,11 +727,22 @@ jobs:
           pdf.ln(4)
 
           def section(title, lines):
+              # BAT BUOC: dat lai x ve le trai TRUOC moi multi_cell.
+              # Ly do (da tai hien): sau mot multi_cell, fpdf2 de con tro x
+              # o GIUA trang (vd x=200.0) chu khong ve le trai. Neu goi
+              # multi_cell(0, ...) ngay sau do, w=0 nghia la "dung epw tinh
+              # tu x hien tai" -> khong con du cho mot ky tu:
+              #   FPDFException: Not enough horizontal space to render a
+              #   single character
+              # Vi vay: luon set_x(pdf.l_margin) va truyen w=pdf.epw ro rang.
               pdf.set_font("DJ", "B", 12)
+              pdf.set_x(pdf.l_margin)
               pdf.cell(0, 8, title, new_x="LMARGIN", new_y="NEXT")
               pdf.set_font("DJ", "", 10)
               for ln in lines:
-                  pdf.multi_cell(0, 5.5, ln)
+                  pdf.set_x(pdf.l_margin)
+                  pdf.multi_cell(pdf.epw, 5.5, ln,
+                                 new_x="LMARGIN", new_y="NEXT")
               pdf.ln(3)
 
           section("1. Đăng nhập và chuẩn bị", [
