@@ -1029,6 +1029,26 @@ chmod -R 775 /var/log/domjudge 2>/dev/null || true
 echo "  [OK] /var/log/domjudge: $(stat -c '%U:%G %a' /var/log/domjudge 2>/dev/null || echo '?')"
 echo "  [OK] /var/log/journal : $(stat -c '%U:%G %a' /var/log/journal 2>/dev/null || echo '?') (persistent)"
 
+# /var/run/domjudge: judgedaemon mo lockfile /var/run/domjudge/judge.<host>.lock
+# o dong 598 cua judgedaemon.main.php. Thu muc nay KHONG duoc tao boi goi cai
+# dat nao ca -> fopen() fail -> daemon chet ngay, systemd restart vo han,
+# khong bao gio register voi server. Dung systemd-tmpfiles (chuan cho /run,
+# /run la tmpfs nen phai tao lai moi lan khoi dong).
+safe_mkdir /usr/lib/tmpfiles.d
+cat > /usr/lib/tmpfiles.d/lcoj-domjudge.conf <<'TMPFEOF'
+# LCOJ: lockfile dir cho judgedaemon (bat buoc, neu thieu daemon se chet)
+d /run/domjudge 0775 domjudge domjudge -
+TMPFEOF
+echo "  [OK] /usr/lib/tmpfiles.d/lcoj-domjudge.conf"
+# Tao ngay trong image de lan build nay dung duoc luon
+safe_mkdir /var/run/domjudge
+if id domjudge >/dev/null 2>&1; then
+    chown domjudge:domjudge /var/run/domjudge 2>/dev/null || true
+fi
+chmod 0775 /var/run/domjudge 2>/dev/null || true
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/lcoj-domjudge.conf >/dev/null 2>&1 || true
+echo "  [OK] /var/run/domjudge: $(stat -c '%U:%G %a' /var/run/domjudge 2>/dev/null || echo '?')"
+
 # Ep journald ghi xuong dia moi 1 giay. Mac dinh journald chi copy tu
 # /run (volatile) sang /var/log/journal khi rotate (5 phut) hoac tat may sach.
 # Smoke QEMU bi kill nen khong bao gio flush -> mat het log.
