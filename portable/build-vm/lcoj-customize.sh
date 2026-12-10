@@ -519,6 +519,20 @@ if [ -n "$JD_ENV_FILE" ] && [ -f "$JD_ENV_FILE" ]; then
     sed 's/^/  /' "$JD_ENV_FILE" || true
 fi
 
+# User/Group THAT cua daemon. Template upstream co the dung "domjudge" hoac
+# chi la UID (image nay co uid 1001). Phai doc tu unit file, khong doan.
+JD_RUN_USER=""
+JD_RUN_GROUP=""
+if [ -n "$JD_UNIT_FILE" ] && [ -f "$JD_UNIT_FILE" ]; then
+    JD_RUN_USER=$(sed -n 's/^User=//p' "$JD_UNIT_FILE" | head -1 | tr -d ' ' || true)
+    JD_RUN_GROUP=$(sed -n 's/^Group=//p' "$JD_UNIT_FILE" | head -1 | tr -d ' ' || true)
+fi
+if [ -z "$JD_RUN_USER" ] && id domjudge >/dev/null 2>&1; then
+    JD_RUN_USER="domjudge"
+    JD_RUN_GROUP="domjudge"
+fi
+echo "User daemon (tu unit): ${JD_RUN_USER:-(khong co -> root)} / ${JD_RUN_GROUP:-(khong co)}"
+
 if [ -n "$JD_EXEC_BIN" ] && [ -f "$JD_EXEC_BIN" ]; then
     echo "ExecStart binary: $JD_EXEC_BIN"
     JD_ETC_FROM_BIN=$(python3 - "$JD_EXEC_BIN" <<'PYEOF_JD'
@@ -623,18 +637,33 @@ RA_SYNCED=0
 for f in "${RA_CANDIDATES[@]}"; do
     if [ -f "$f" ] || { [ -n "$JD_ETC_FROM_BIN" ] && [ "$f" = "${JD_ETC_FROM_BIN}/restapi.secret" ] && [ -d "$JD_ETC_FROM_BIN" ]; }; then
         cp -f "$RA_TMP" "$f"
-        if id domjudge >/dev/null 2>&1; then
-            chown domjudge:domjudge "$f" 2>/dev/null || true
+        # KHONG "|| true": nuot loi chown chinh la ly do daemon khong doc duoc
+        # restapi.secret (file giu owner 1001:1001 tu ban sao).
+        RA_OWNER_SET=0
+        if [ -n "$JD_RUN_USER" ] && id "$JD_RUN_USER" >/dev/null 2>&1; then
+            if chown "${JD_RUN_USER}:${JD_RUN_GROUP:-$JD_RUN_USER}" "$f" 2>/dev/null; then
+                RA_OWNER_SET=1
+            fi
+        elif id domjudge >/dev/null 2>&1; then
+            if chown domjudge:domjudge "$f" 2>/dev/null; then
+                RA_OWNER_SET=1
+            fi
+        fi
+        if [ "$RA_OWNER_SET" -ne 1 ]; then
+            echo "  [CANH BAO] khong chown duoc $f" >&2
         fi
         chmod 0640 "$f" 2>/dev/null || true
         RA_URL_NOW="$(awk '!/^[[:space:]]*#/ && NF>=4 {print $2; exit}' "$f")"
         echo "  [OK] dong bo $f -> ${RA_URL_NOW} ($(stat -c '%U:%G %a' "$f" 2>/dev/null || echo '?'))"
-        if id domjudge >/dev/null 2>&1; then
-            if ! su -s /bin/sh domjudge -c "test -r '$f'" 2>/dev/null; then
-                echo "  [LOI] user domjudge khong doc duoc $f" >&2
+        TEST_USER="${JD_RUN_USER:-domjudge}"
+        if [ "$TEST_USER" != "root" ] && id "$TEST_USER" >/dev/null 2>&1; then
+            if ! su -s /bin/sh "$TEST_USER" -c "test -r '$f'" 2>/dev/null; then
+                echo "  [LOI] user $TEST_USER khong doc duoc $f" >&2
+                echo "        quyen hien tai: $(stat -c '%U:%G %a' "$f" 2>/dev/null || echo '?')" >&2
                 rm -f "$RA_TMP"
                 exit 1
             fi
+            echo "  [OK] user $TEST_USER doc duoc $f"
         fi
         RA_SYNCED=$((RA_SYNCED + 1))
     fi
@@ -978,6 +1007,16 @@ PYEOF_AFF
 else
     echo "  [CANH BAO] khong thay $AFF_CTRL" >&2
 fi
+
+# Thu muc log judgehost: daemon ghi judge.log vao day. Trong image nay
+# /var/log/domjudge KHONG ton tai -> khong co dau vet khi daemon chet.
+JD_LOG_USER="${JD_RUN_USER:-domjudge}"
+safe_mkdir /var/log/domjudge/judgehost
+if id "$JD_LOG_USER" >/dev/null 2>&1; then
+    chown -R "${JD_LOG_USER}:${JD_RUN_GROUP:-$JD_LOG_USER}" /var/log/domjudge 2>/dev/null || true
+fi
+chmod -R 775 /var/log/domjudge 2>/dev/null || true
+echo "  [OK] /var/log/domjudge: $(stat -c '%U:%G %a' /var/log/domjudge 2>/dev/null || echo '?')"
 
 # Don lai cache Symfony prod sau khi kiem tra/va PHP
 rm -rf /var/cache/domjudge/* 2>/dev/null || true
