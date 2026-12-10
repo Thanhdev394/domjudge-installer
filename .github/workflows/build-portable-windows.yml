@@ -1207,7 +1207,8 @@ jobs:
           # --- S4c. Kiem thu tao Affiliation + upload logo PNG ---
           echo ""
           echo "=== [S4c] Tao Affiliation + upload logo PNG qua /jury/affiliations/add ==="
-          if ! /usr/bin/python3 - <<'PYAFF'
+          AFF_OUT="$SMOKE/affiliation.txt"
+          if ! /usr/bin/python3 - > "$AFF_OUT" 2>&1 <<'PYAFF'
           import base64, http.cookiejar, re, sys, urllib.parse, urllib.request, uuid
 
           BASE = "http://127.0.0.1:18080"
@@ -1303,7 +1304,27 @@ jobs:
           PYAFF
           then
             echo "[FAIL] tao Affiliation + upload logo that bai"
-            { echo "FAIL_STAGE=affiliation-upload-failed"; } > "$SMOKE/smoke-summary.txt"
+            echo ">>>>>>>>>> OUTPUT PYTHON <<<<<<<<<<"
+            cat "$AFF_OUT" 2>/dev/null | tail -40 || true
+            echo ">>>>>>>>>> HET <<<<<<<<<<"
+            AFF_DUMP="$SMOKE/affiliation-dirs.txt"
+            {
+              echo "===== /usr/share/domjudge/webapp/public/images/affiliations ====="
+              virt-ls -l -a "$IMG" /usr/share/domjudge/webapp/public/images/affiliations 2>&1 | tail -20
+              echo "===== /var/lib/domjudge/images/affiliations (neu co) ====="
+              virt-ls -l -a "$IMG" /var/lib/domjudge/images/affiliations 2>&1 | tail -20
+              echo "===== public/images trong image ====="
+              virt-ls -l -a "$IMG" /usr/share/domjudge/webapp/public 2>&1 | grep -i image || echo "(khong co)"
+              echo "===== nginx root/alias ====="
+              virt-cat -a "$IMG" /etc/nginx/sites-enabled/domjudge 2>&1 | grep -nE 'root|alias|location' | head -25
+            } >> "$AFF_DUMP" 2>&1 || true
+            {
+              echo "FAIL_STAGE=affiliation-upload-failed"
+              echo "--- output python ---"
+              tail -40 "$AFF_OUT" 2>/dev/null | tr -d '\r' || echo "(khong co)"
+              echo "--- thu muc + nginx trong image ---"
+              tail -60 "$AFF_DUMP" 2>/dev/null | tr -d '\r' || echo "(khong doc duoc)"
+            } > "$SMOKE/smoke-summary.txt"
             exit 1
           fi
           echo ">>> [PASS] tao Affiliation + upload logo PNG hoat dong dung"
