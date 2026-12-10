@@ -49,6 +49,50 @@ step() {
     echo "############################################################"
 }
 
+# safe_mkdir: tao thu muc, chiu duoc truong hop duong dan da ton tai nhung
+# KHONG phai thu muc (file thuong hoac symlink hong). mkdir -p trong truong
+# hop do bao "File exists" va thoat - da lam hong buoc Bom LCOJ:
+#   mkdir: cannot create directory '.../public/doc': File exists
+safe_mkdir() {
+    # Chuyen sang duong dan TUYET DOI truoc khi tach tung cap: neu tach tren
+    # duong dan tuong doi "public/doc", vong lap se tao "/public" o goc o dia.
+    local dir
+    case "$1" in
+        /*) dir="$1" ;;
+        *)  dir="$(pwd)/$1" ;;
+    esac
+    # Bo dau / thua o cuoi (truoc "/" la goc)
+    while [ "${dir%/}" != "$dir" ] && [ "$dir" != "/" ]; do
+        dir="${dir%/}"
+    done
+
+    local cur=""
+    local IFS_OLD="$IFS"
+    local part
+    IFS='/'
+    set -f
+    for part in $dir; do
+        [ -n "$part" ] || continue
+        cur="${cur}/${part}"
+        if [ -L "$cur" ] && [ ! -d "$cur" ]; then
+            echo "  [FIX] $cur la symlink hong - xoa"
+            rm -f "$cur"
+        elif [ -e "$cur" ] && [ ! -d "$cur" ]; then
+            echo "  [FIX] $cur la file thuong - xoa"
+            rm -f "$cur"
+        fi
+        if ! mkdir -p "$cur" 2>/dev/null; then
+            echo "  [LOI] khong tao duoc $cur" >&2
+            set +f
+            IFS="$IFS_OLD"
+            return 1
+        fi
+    done
+    set +f
+    IFS="$IFS_OLD"
+    return 0
+}
+
 step "LCOJ-1. Kiem tra base image"
 
 if [ ! -x "${WEBAPP_DIR}/bin/console" ]; then
@@ -71,7 +115,8 @@ step "LCOJ-2. Nhung giao dien custom-ui/"
 
 if [ -d "${PAYLOAD}/custom-ui/public" ]; then
     # DOMjudge tu dong nap moi file trong css/custom va js/custom
-    mkdir -p "${PUBLIC_DIR}/css/custom" "${PUBLIC_DIR}/js/custom"
+    safe_mkdir "${PUBLIC_DIR}/css/custom"
+safe_mkdir "${PUBLIC_DIR}/js/custom"
 
     if [ -f "${PAYLOAD}/custom-ui/public/css/custom/lcoj-theme.css" ]; then
         cp "${PAYLOAD}/custom-ui/public/css/custom/lcoj-theme.css" \
@@ -248,7 +293,7 @@ fi
 # -----------------------------------------------------------------------------
 step "LCOJ-3. Bo cai phong thi cho hoc sinh -> /client/"
 
-mkdir -p "$CLIENT_DIR"
+safe_mkdir "$CLIENT_DIR"
 
 if [ -d "${PAYLOAD}/exam-client" ] && [ -n "$(ls -A "${PAYLOAD}/exam-client" 2>/dev/null)" ]; then
     rm -rf "${CLIENT_DIR:?}"/*
@@ -797,7 +842,8 @@ echo "     /etc/localtime : $(readlink -f /etc/localtime)"
 # -----------------------------------------------------------------------------
 step "LCOJ-4c. Quyen thu muc upload affiliations va controller logo"
 
-mkdir -p "${PUBLIC_DIR}/images/affiliations" "${PUBLIC_DIR}/images/teams"
+safe_mkdir "${PUBLIC_DIR}/images/affiliations"
+safe_mkdir "${PUBLIC_DIR}/images/teams"
 chown -R www-data:www-data "${PUBLIC_DIR}/images/affiliations" "${PUBLIC_DIR}/images/teams"
 chmod -R 775 "${PUBLIC_DIR}/images/affiliations" "${PUBLIC_DIR}/images/teams"
 echo "  [OK] ${PUBLIC_DIR}/images/affiliations: $(stat -c '%U:%G %a' "${PUBLIC_DIR}/images/affiliations")"
@@ -952,7 +998,18 @@ done
 
 DOC_MANUAL_DIR="${PUBLIC_DIR}/doc/manual"
 DOC_HTML_DIR="${DOC_MANUAL_DIR}/html"
-mkdir -p "$DOC_HTML_DIR"
+
+# mkdir -p KHONG "khong lam gi" khi duong dan da ton tai nhung KHONG phai
+# thu muc (symlink hong, hoac file thuong). Khi do no bao:
+#   mkdir: cannot create directory '.../public/doc': File exists
+# Da xay ra that o buoc Bom LCOJ:
+#   [ERROR] lcoj-customize.sh that bai tai dong 955: mkdir -p "$DOC_HTML_DIR"
+# Xu ly: neu tone tai ma khong phai thu muc -> xoa roi tao lai.
+if ! safe_mkdir "$DOC_HTML_DIR"; then
+    echo "LOI: khong tao duoc $DOC_HTML_DIR" >&2
+    ls -ld "${PUBLIC_DIR}/doc" "$DOC_MANUAL_DIR" 2>&1 | sed 's/^/     /' >&2 || true
+    exit 1
+fi
 
 cat > "${DOC_HTML_DIR}/index.html" <<'DOC_HTML_EOF'
 <!DOCTYPE html>
@@ -1289,7 +1346,7 @@ for f in "$NGINX_CONF" "$NGINX_INNER"; do
     ALIAS_DOC=$(awk '/location[[:space:]]+\/doc/{flag=1} flag && /alias[[:space:]]+/{gsub(/;/,"",$2); print $2; exit}' "$f" || true)
     if [ -n "$ALIAS_DOC" ] && [ "$ALIAS_DOC" != "${PUBLIC_DIR}/doc/" ] && [ "$ALIAS_DOC" != "${PUBLIC_DIR}/doc/manual/" ]; then
         echo "  [INFO] phat hien nginx alias /doc -> $ALIAS_DOC, dong bo them..."
-        mkdir -p "${ALIAS_DOC%/}/manual/html"
+        safe_mkdir "${ALIAS_DOC%/}/manual/html"
         cp -f "${DOC_HTML_DIR}/index.html" "${ALIAS_DOC%/}/manual/html/index.html"
         cp -f "${DOC_MANUAL_DIR}/domjudge-team-manual.pdf" "${ALIAS_DOC%/}/manual/domjudge-team-manual.pdf"
         chown -R www-data:www-data "${ALIAS_DOC%/}"
