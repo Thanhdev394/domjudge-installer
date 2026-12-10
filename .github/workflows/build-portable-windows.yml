@@ -1088,10 +1088,8 @@ jobs:
           # TCG cham, 60s (ban cu) khong du -> bao "judgehosts_api=[]" gia.
           JH_OK=0
           JH_JSON=""
-          JH_ALL=""
           for i in $(seq 1 60); do
             JH_JSON=$(curl -fsS -m 5 -u "admin:lcoj2026" "http://127.0.0.1:18080/api/v4/judgehosts" 2>/dev/null || true)
-            JH_ALL="$JH_JSON"
             if [ $((i % 15)) -eq 0 ]; then
               echo ">>>   ... ${i}x2s  api=$(printf '%s' "$JH_JSON" | head -c 300)"
             fi
