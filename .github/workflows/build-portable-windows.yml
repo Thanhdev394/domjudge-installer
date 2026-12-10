@@ -685,6 +685,7 @@ jobs:
           echo "[PASS] base image co DOMjudge day du"
 
       - name: Bom LCOJ customizations vao image
+        id: bom
         env:
           LIBGUESTFS_BACKEND: direct
         run: |
@@ -908,6 +909,7 @@ jobs:
       #  mot cong duy nhat -> khong the "qua" bang cach goi ra ngoai.
       # ---------------------------------------------------------------------
       - name: Kiem thu smoke -snapshot (/login 200 + giu cong + check-in < 30s)
+        id: smoke
         # TCG boot ~900s + 60s doi check-in + 30s do cong => can > 1000s.
         # Khong duoc giam duoi 30 phut.
         timeout-minutes: 35
@@ -1269,13 +1271,15 @@ jobs:
       #  Chi chay khi that bai (if: failure()) va khong chan buoc tiep theo.
       # ---------------------------------------------------------------------
       - name: Day log smoke len release body (chi khi that bai)
-        if: failure()
+        # Chi khi smoke that bai, va ghi vao tag RIENG de khong ghi de log
+        # cua buoc khac.
+        if: failure() && steps.smoke.outcome == 'failure'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_INPUT: ${{ inputs.release_tag }}
         run: |
           set -uo pipefail
-          TAG="${TAG_INPUT:-lcoj-portable-${GITHUB_RUN_NUMBER}}"
+          TAG="${TAG_INPUT:-lcoj-portable-${GITHUB_RUN_NUMBER}}-smokelog"
           SMOKE=/tmp/smoke
           BODY=/tmp/smoke-body.md
 
@@ -1338,13 +1342,16 @@ jobs:
       #  de biet chinh xac script trong guest chet o dau.
       # ---------------------------------------------------------------------
       - name: Day log virt-customize len release body (chi khi that bai)
-        if: failure()
+        # CHI khi buoc Bom LCOJ that bai. Dung `failure()` tran se chay ca khi
+        # smoke test that bai va ghi de log smoke (da xay ra o run 48486692689).
+        if: failure() && steps.bom.outcome == 'failure'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_INPUT: ${{ inputs.release_tag }}
         run: |
           set -uo pipefail
-          TAG="${TAG_INPUT:-lcoj-portable-${GITHUB_RUN_NUMBER}}"
+          # Tag RIENG cho log loi, khong dung tag release that.
+          TAG="${TAG_INPUT:-lcoj-portable-${GITHUB_RUN_NUMBER}}-virtlog"
           VC_LOG="$RUNNER_TEMP/lcoj-virt-customize.log"
           BODY=/tmp/vc-body.md
 
