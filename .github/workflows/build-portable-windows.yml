@@ -1382,6 +1382,10 @@ jobs:
                   virt-cat -a "$IMG" "$f" 2>&1 | tail -40
                 } >> "$AFF_DUMP" 2>&1 || true
               done
+              echo "===== nginx error log (stack trace 500) ====="
+              virt-cat -a "$IMG" /var/log/nginx/error.log 2>&1 | tail -40
+              echo "===== nginx error.log (rotated) ====="
+              virt-cat -a "$IMG" /var/log/nginx/error.log.1 2>&1 | tail -20
               echo "===== journal: PHP / Symfony loi ====="
               virt-log -a "$IMG" 2>&1 | grep -iE 'php|symfony|fatal|uncaught|exception|assetupdate' | tail -50 || true
             } >> "$AFF_DUMP" 2>&1 || true
