@@ -721,6 +721,24 @@ DB_PROBE=$(DBQ -N -B -e "SELECT CONCAT('ok ', VERSION(), ' db=', DATABASE());" 2
 echo "     probe: ${DB_PROBE}"
 DB_TABLES=$(DBQ -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_name IN ('contest','problem','team','testcase','testcase_content','executable','language');" 2>&1 || echo "?")
 echo "     so bang can thiet tim thay: ${DB_TABLES}/7"
+# In schema THAT cua DB trong image. Khong doan tu source: ban cai trong
+# base image co the khac tag ma ta dang doc, va loi 1364/1054 chi lo ra
+# tung cai mot qua moi lan build. Biet truoc thi sua mot lan.
+echo "--- Schema THAT (cot NOT NULL khong co DEFAULT) ---"
+DBQ -N -B -e "SELECT CONCAT(table_name,'.',column_name,' : ',column_type)
+  FROM information_schema.columns
+ WHERE table_schema='$DB_NAME'
+   AND table_name IN ('contest','problem','team','testcase','testcase_content',
+                      'contestproblem','team_category','language','executable')
+   AND is_nullable='NO' AND column_default IS NULL AND extra NOT LIKE '%auto_increment%'
+ ORDER BY table_name, ordinal_position;" 2>/dev/null | sed 's/^/     /' || true
+
+echo "--- Cot cua testcase va contestproblem (kiem tra ten that) ---"
+for t in testcase contestproblem; do
+    echo "     [$t] $(DBQ -N -B -e "SELECT GROUP_CONCAT(column_name ORDER BY ordinal_position)
+        FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='$t';" 2>/dev/null || echo '?')"
+done
+
 SQL_ERR=$(DBQ 2>&1 <<'SQL_CONTEST'
 INSERT INTO contest
     (externalid, name, shortname,
@@ -772,15 +790,18 @@ WHERE NOT EXISTS (SELECT 1 FROM problem WHERE probid = 90);
 SQL_PROB
 
 DBQ <<'SQL_CP' || echo "  [SQL sql_cp] loi khi insert"
-INSERT INTO contestproblem (cid, probid, shortname, points, allow_submit, allow_judge, color)
-SELECT c.cid, 90, 'A', 1, 1, 1, '#4b4bff'
+-- lazy_eval_results: ban goc DEFAULT NULL, nhung mot so ban DB dat NOT NULL
+-- (loi 1364 da gap that). Truyen tuong minh 0 de an toan ca hai truong hop.
+INSERT INTO contestproblem (cid, probid, shortname, points, allow_submit, allow_judge, color, lazy_eval_results)
+SELECT c.cid, 90, 'A', 1, 1, 1, '#4b4bff', 0
 FROM contest c WHERE c.externalid = 'lcoj-smoke-contest'
   AND NOT EXISTS (SELECT 1 FROM contestproblem cp WHERE cp.cid = c.cid AND cp.probid = 90);
 SQL_CP
 
 # testcase: ten cot la "rank" (khong phai ranknumber), KHONG co orig_input_filename
 DBQ <<'SQL_TC' || echo "  [SQL sql_tc] loi khi insert"
-INSERT INTO testcase (testcaseid, probid, rank, description, sample)
+-- Cot ten la ranknumber (migration Version20201122080505 doi tu 'rank')
+INSERT INTO testcase (testcaseid, probid, ranknumber, description, sample)
 SELECT 90, 90, 1, 'lcoj smoke 1', 1 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM testcase WHERE testcaseid = 90);
 SQL_TC
@@ -797,7 +818,7 @@ SQL_TCC
 # md5sum phai khop noi dung that (tinh bang printf, khong co newline thua)
 SMOKE_MD5_IN=$(printf '2 3' | md5sum | cut -d' ' -f1)
 SMOKE_MD5_OUT=$(printf '5' | md5sum | cut -d' ' -f1)
-DBQ -e "UPDATE testcase SET md5sum_input='${SMOKE_MD5_IN}', md5sum_output='${SMOKE_MD5_OUT}' WHERE testcaseid=90;" 2>/dev/null || true
+DBQ -e "UPDATE testcase SET md5sum_input='${SMOKE_MD5_IN}', md5sum_output='${SMOKE_MD5_OUT}' WHERE testcaseid=90;" 2>&1 | sed 's/^/     /' || true
 
 # Kiem chung du lieu phai that su ton tai
 SMOKE_TC=$(DBQ -N -B -e "SELECT COUNT(*) FROM testcase_content WHERE testcaseid=90;" 2>/dev/null || echo "0")
