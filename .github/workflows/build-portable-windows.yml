@@ -1231,12 +1231,36 @@ jobs:
           resp = opener.open(urllib.request.Request(BASE + "/login", data=body, method="POST"), timeout=10)
           resp.read()
 
+          # 2b. Kiem tra da dang nhap that chua (truoc day bo qua buoc nay:
+          #     login sai -> /jury/affiliations/add redirect ve /login ->
+          #     khong co token -> bao loi sai huong).
+          print("Cookie sau login:", sorted(c.name for c in cj))
+          chk = opener.open(BASE + "/jury", timeout=10)
+          chk_url = chk.geturl()
+          chk_html = chk.read().decode("utf-8", "ignore")
+          print("GET /jury -> HTTP", chk.status, "URL:", chk_url)
+          if "/login" in chk_url or 'name="_csrf_token"' in chk_html:
+              raise RuntimeError(
+                  "DANG NHAP THAT BAI: /jury bi redirect ve /login (url=%s, cookie=%s)"
+                  % (chk_url, sorted(c.name for c in cj))
+              )
+
           # 3. GET /jury/affiliations/add
-          add_html = opener.open(BASE + "/jury/affiliations/add", timeout=10).read().decode("utf-8", "ignore")
+          add_resp = opener.open(BASE + "/jury/affiliations/add", timeout=10)
+          add_html = add_resp.read().decode("utf-8", "ignore")
+          print("GET /jury/affiliations/add -> HTTP", add_resp.status,
+                "URL:", add_resp.geturl(), "bytes:", len(add_html))
           m_tok = re.search(r'name="team_affiliation\[_token\]"[^>]*value="([^"]+)"', add_html)
           if not m_tok:
               m_tok = re.search(r'value="([^"]+)"[^>]*name="team_affiliation\[_token\]"', add_html)
           if not m_tok:
+              # Dump de biet trang that su la gi (form ten khac? loi 500? redirect?)
+              print("--- 2500 ky tu dau cua trang /jury/affiliations/add ---")
+              print(add_html[:2500])
+              print("--- cac input[name] tim thay ---")
+              print(sorted(set(re.findall(r'name="([^"]+)"', add_html))))
+              print("--- cac <input type=file> ---")
+              print(re.findall(r'<input[^>]*type="file"[^>]*>', add_html))
               raise RuntimeError("Khong tim thay team_affiliation[_token] o /jury/affiliations/add")
           aff_tok = m_tok.group(1)
 
